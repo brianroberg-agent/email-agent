@@ -20,9 +20,9 @@ api-proxy (handles OAuth)   the local LLM at MLX_URL (model MLX_MODEL; summarize
 Gmail
 ```
 
-**Privacy guarantee**: Email bodies are processed locally and are not sent to cloud services. The calling agent sees message IDs, dates, sender addresses, subject lines, snippets (~100 chars), labels, and LLM-generated summaries.
+**Privacy**: The text of received mail is read by the local model on this machine and, by default, is not returned to the caller as written. The calling agent sees message IDs, dates, sender addresses, subject lines, snippets (~100 chars), labels, LLM-generated summaries and answers, and, for `GET /drafts/{draft_id}`, a draft's own body (which can quote received mail when the draft is a reply).
 
-**The one exception, off by default**: `GET /threads/{thread_id}/text` returns the text of a thread's messages when the mailbox owner has applied the relay label to that thread by hand. With `EMAIL_AGENT_RELAY_LABEL_ID` unset it refuses every request. See [The relay label](#the-relay-label).
+**The label-gated relay, off by default**: `GET /threads/{thread_id}/text` returns the text of a thread's messages when the mailbox owner has applied the relay label to that thread by hand. With `EMAIL_AGENT_RELAY_LABEL_ID` unset it refuses every request. See [The relay label](#the-relay-label).
 
 **Human-in-the-loop**: The proxy server handles all confirmation flows for write operations. Dangerous operations (sending email, drafts) are blocked at the proxy level.
 
