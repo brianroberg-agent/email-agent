@@ -708,3 +708,55 @@ class TestADryRunThatSaysNothing:
         status, output, _ = run_script(stack, host, tmp_path, "--dry-run")
 
         assert status == 2 and "COMPOSE_FILE" in output
+
+
+class TestTheFilesAreHandledByteForByte:
+    """r3-3."""
+
+    @pytest.mark.parametrize("name", ["docker-compose.yml", ".env"])
+    def test_a_file_with_windows_line_endings_is_refused_and_left_alone(self, name, stack, host, tmp_path):
+        original = (stack / name).read_bytes().replace(b"\n", b"\r\n")
+        (stack / name).write_bytes(original)
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 2 and "line endings" in output
+        assert (stack / name).read_bytes() == original
+
+    def test_a_settings_file_that_did_not_exist_is_removed_again_when_put_back(self, stack, host, tmp_path):
+        compose = LIST_COMPOSE.replace("${PROTECTED_LABEL_IDS}", LABEL)
+        (stack / "docker-compose.yml").write_text(compose)
+        (stack / ".env").write_text("")
+        host.started = host.resolved()
+        (stack / ".env").unlink()
+        resolved = host.resolved
+
+        def resolved_without_env():
+            created = not (stack / ".env").exists()
+            if created:
+                (stack / ".env").write_text("")
+            try:
+                return resolved()
+            finally:
+                if created:
+                    (stack / ".env").unlink()
+
+        host.resolved = resolved_without_env
+        host.pull_fails = True
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3 and "put back" in output
+        assert not (stack / ".env").exists()
+        assert (stack / "docker-compose.yml").read_text() == compose
+
+    def test_what_is_put_back_is_the_bytes_that_were_there(self, stack, host, tmp_path):
+        odd = ENV.encode() + b"NOTE=caf\xc3\xa9  \n\n\n"
+        (stack / ".env").write_bytes(odd)
+        host.started = host.resolved()
+        host.pull_fails = True
+
+        status, _, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3
+        assert (stack / ".env").read_bytes() == odd

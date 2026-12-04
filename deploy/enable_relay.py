@@ -71,6 +71,15 @@ def system_run(argv, cwd=None, env=None):
     return result.returncode, result.stdout
 
 
+def read_exact(path: Path) -> str:
+    """The file's text with its line endings as they are on disk."""
+    return path.read_bytes().decode("utf-8")
+
+
+def write_exact(path: Path, text: str) -> None:
+    path.write_bytes(text.encode("utf-8"))
+
+
 # -- pure: the two text edits ---------------------------------------------
 
 
@@ -307,8 +316,16 @@ class Rollout:
             self.problems.append(f"there is an override file ({overrides[0]}); this script edits one compose file only")
         self.compose_file = self.stack / present[0]
         self.env_file = self.stack / ".env"
-        self.compose_text = self.compose_file.read_text()
-        self.env_text = self.env_file.read_text() if self.env_file.exists() else ""
+        self.env_existed = self.env_file.exists()
+        try:
+            self.compose_text = read_exact(self.compose_file)
+            self.env_text = read_exact(self.env_file) if self.env_existed else ""
+        except UnicodeDecodeError:
+            self.problems.append("the compose file or .env is not UTF-8 text")
+            return
+        if "\r" in self.compose_text or "\r" in self.env_text:
+            self.problems.append("the compose file or .env has Windows line endings; this script does not edit such a file")
+            return
         if re.search(r"(?m)^\s*(export\s+)?COMPOSE_FILE\s*=", self.env_text):
             self.problems.append("COMPOSE_FILE is set in .env; this script edits the stack directory's one compose file only")
         out(f"Compose file: {self.compose_file}")
@@ -422,9 +439,17 @@ class Rollout:
             self.out(f"PROBLEM: {problem}")
 
     # -- after the yes --------------------------------------------------------
+    def restore(self) -> None:
+        """Both files as they were when the plan was made, byte for byte; a
+        .env that did not exist is removed again."""
+        if self.env_existed:
+            write_exact(self.env_file, self.env_text)
+        else:
+            self.env_file.unlink(missing_ok=True)
+        write_exact(self.compose_file, self.compose_text)
+
     def put_back(self, why: str) -> int:
-        self.env_file.write_text(self.env_text)
-        self.compose_file.write_text(self.compose_text)
+        self.restore()
         self.out(f"STOPPED: {why}")
         self.out("Both files were put back as they were. No container was rebuilt.")
         return 3
@@ -432,8 +457,14 @@ class Rollout:
     def apply(self) -> int:
         args, out = self.args, self.out
         service, label = args.service, args.label_id
-        current_env = self.env_file.read_text() if self.env_file.exists() else ""
-        if current_env != self.env_text or self.compose_file.read_text() != self.compose_text:
+        try:
+            current = (
+                read_exact(self.env_file) if self.env_file.exists() else "",
+                read_exact(self.compose_file),
+            )
+        except UnicodeDecodeError:
+            current = None
+        if current != (self.env_text, self.compose_text) or self.env_file.exists() != self.env_existed:
             out("STOPPED: a file changed since the plan was made. Nothing was changed; run it again.")
             return 3
         edited = (self.new_env_text, self.new_compose_text) != (self.env_text, self.compose_text)
@@ -448,8 +479,8 @@ class Rollout:
                     shutil.copy2(original, copy)
                     copy.chmod(0o600)
             out(f"Backed up both files to {backup}")
-            self.env_file.write_text(self.new_env_text)
-            self.compose_file.write_text(self.new_compose_text)
+            write_exact(self.env_file, self.new_env_text)
+            write_exact(self.compose_file, self.new_compose_text)
         else:
             out("The setting is already in place in both files; no file was edited.")
 
