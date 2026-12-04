@@ -1973,7 +1973,15 @@ async def thread_text(thread_id: str, request: Request):
     except ProxyNotFoundError:
         return relay_refusal(404, "thread_not_found", "Gmail has no such thread.", thread_id, caller)
     except Exception as e:  # noqa: BLE001 - any failure to read is a refusal
-        return relay_refusal(502, "upstream_error", format_proxy_error(e), thread_id, caller)
+        # The error's own text comes from the proxy or Gmail and is not
+        # repeated; its type says which kind of failure it was.
+        return relay_refusal(
+            502,
+            "upstream_error",
+            f"The proxy did not return the thread ({type(e).__name__}).",
+            thread_id,
+            caller,
+        )
 
     try:
         # Off the event loop: this is CPU work on input the senders chose.

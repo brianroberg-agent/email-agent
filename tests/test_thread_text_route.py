@@ -4,7 +4,9 @@ caller with a valid token, and a refusal returns nothing from the thread.
 
 All data is synthetic. The proxy client is a fake; no test reads mail."""
 
+import ast
 import base64
+import inspect
 import logging
 import threading
 from unittest.mock import AsyncMock, call, patch
@@ -378,6 +380,82 @@ class TestAnUnlabelledThread:
         assert record.levelno == logging.WARNING
         line = record.getMessage()
         assert THREAD in line and "thread_not_labelled" in line and f"'{TEST_CALLER}'" in line
+
+
+class TestARefusalCarriesNothingFromTheThread:
+    """r1-5: beyond the canary strings. Two unlabelled threads that differ in
+    every way get the same refusal, byte for byte, and the same log line."""
+
+    def big_thread(self):
+        thread = gmail_thread(["INBOX", "Label_900002"], ["UNREAD"])
+        thread["historyId"] = "900777"
+        for n in range(3, 9):
+            thread["messages"].append(gmail_message(f"m90000{n}", ["INBOX"], "x" * 50_000))
+        return thread
+
+    def test_two_different_unlabelled_threads_get_the_same_bytes_and_log_line(
+        self, relay_on, gmail, client, caplog
+    ):
+        answers, lines = [], []
+        for thread in (gmail_thread([], []), self.big_thread()):
+            proxy(gmail).get_thread.return_value = thread
+            caplog.clear()
+            with caplog.at_level(logging.INFO, logger=RELAY_LOGGER):
+                answers.append(client.get(URL))
+            lines.append([r.getMessage() for r in caplog.records if r.name == RELAY_LOGGER])
+
+        assert answers[0].status_code == 403
+        assert answers[0].content == answers[1].content
+        assert lines[0] == lines[1] and len(lines[0]) == 1
+
+    def test_the_refusal_log_line_has_nothing_from_the_thread(self, relay_on, gmail, client, caplog):
+        proxy(gmail).get_thread.return_value = gmail_thread(["INBOX"], [])
+
+        with caplog.at_level(logging.INFO, logger=RELAY_LOGGER):
+            client.get(URL)
+
+        (record,) = [r for r in caplog.records if r.name == RELAY_LOGGER]
+        for canary in CANARIES:
+            assert canary not in record.getMessage()
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            ProxyNotFoundError("CANARY-TEXT-ONE m900001"),
+            ProxyError("CANARY-TEXT-ONE m900001"),
+            ProxyForbiddenError("CANARY-SUBJECT"),
+            RuntimeError("canary.sender@example.com"),
+        ],
+    )
+    def test_the_text_of_a_proxy_error_is_not_repeated(self, error, relay_on, gmail, client, caplog):
+        proxy(gmail).get_thread.side_effect = error
+
+        with caplog.at_level(logging.INFO, logger=RELAY_LOGGER):
+            response = client.get(URL)
+
+        assert response.status_code in (404, 502)
+        assert_nothing_from_the_thread(response)
+        assert type(error).__name__ in response.json()["error"] or response.status_code == 404
+        for record in caplog.records:
+            for canary in CANARIES:
+                assert canary not in record.getMessage()
+
+    def test_every_malformed_thread_message_is_a_fixed_string(self):
+        """The 502 repeats MalformedThread's text, so no raise site may build
+        that text from the resource."""
+        tree = ast.parse(inspect.getsource(thread_relay))
+        raises = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "MalformedThread"
+        ]
+
+        assert len(raises) >= 15
+        for node in raises:
+            (argument,) = node.args
+            assert isinstance(argument, ast.Constant) and isinstance(argument.value, str)
 
 
 class TestTheSetting:
