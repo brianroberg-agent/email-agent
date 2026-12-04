@@ -792,3 +792,21 @@ class TestTheAgentDoesNotGrantTheLabel:
 
         assert response.status_code == 200
         proxy(gmail).modify_message.assert_awaited_once_with("m900001", add_label_ids=[LABEL])
+
+
+def test_the_only_labels_this_service_removes_are_unread_and_inbox():
+    """r3-11: the README says no operation removes a user label, the relay
+    label included. Every remove_label_ids in the server is one of these."""
+    tree = ast.parse(inspect.getsource(email_server))
+    removed = [
+        keyword.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        for keyword in node.keywords
+        if keyword.arg == "remove_label_ids"
+    ]
+
+    assert len(removed) >= 4
+    for value in removed:
+        assert isinstance(value, ast.List)
+        assert [element.value for element in value.elts] in (["UNREAD"], ["INBOX"])
