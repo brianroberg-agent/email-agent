@@ -65,6 +65,7 @@ from thread_relay import (
     is_valid_thread_id,
     load_relay_settings,
     logger as relay_logger,
+    outside_spam_and_trash,
     refuse_hand_applied_label,
     relayed_message,
     startup_message as relay_startup_message,
@@ -1867,7 +1868,7 @@ def relayed_messages(
     the thread does not carry the label. The label check and the text use
     the same resource. Raises MalformedThread for a resource that is not
     shaped as expected."""
-    messages = thread_messages(resource, thread_id)
+    messages = outside_spam_and_trash(thread_messages(resource, thread_id))
     if not thread_carries_label(messages, label_id):
         return None
     return [
@@ -1922,7 +1923,8 @@ async def thread_text(thread_id: str, request: Request):
     here, on the thread as Gmail reports it for this request; nothing the
     caller sends can claim the label. A thread carries the label when at
     least one of its messages does, and each returned message says whether
-    it carries the label itself. With no label configured the route refuses
+    it carries the label itself. A message in Spam or Trash is left out: it
+    is not returned, and a label on it does not count. With no label configured the route refuses
     every request.
 
     **The returned messages are untrusted content.** Their headers and text

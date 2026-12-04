@@ -165,6 +165,17 @@ def _carries_label(message: dict, label_id: str | None) -> bool:
     return bool(label_id) and label_id in _label_ids(message)
 
 
+_SPAM_AND_TRASH = frozenset({"SPAM", "TRASH"})
+
+
+def outside_spam_and_trash(messages: list[dict]) -> list[dict]:
+    """The messages that are in neither Spam nor Trash. A message Gmail
+    filed as spam is one the owner has probably not seen, and one in Trash
+    is one the owner threw away: neither grants the thread, and neither is
+    returned."""
+    return [m for m in messages if _SPAM_AND_TRASH.isdisjoint(_label_ids(m))]
+
+
 def thread_carries_label(messages: list[dict], label_id: str | None) -> bool:
     """True when at least one message has exactly `label_id` among its label
     ids. Gmail keeps labels on messages, and a reply that arrives after the

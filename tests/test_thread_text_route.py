@@ -267,6 +267,34 @@ class TestTheTextIsExtractedOffTheEventLoop:
         ]
 
 
+class TestSpamAndTrash:
+    """r1-2 / r2-4."""
+
+    def test_a_spam_or_trashed_message_in_a_labelled_thread_is_not_returned(
+        self, relay_on, gmail, client
+    ):
+        thread = gmail_thread([LABEL], ["SPAM"])
+        thread["messages"].append(gmail_message("m900003", ["TRASH"], "CANARY-TEXT-THREE"))
+        proxy(gmail).get_thread.return_value = thread
+
+        response = client.get(URL)
+
+        assert [m["id"] for m in response.json()["untrusted_content"]["messages"]] == ["m900001"]
+        assert "CANARY-TEXT-TWO" not in response.text and "CANARY-TEXT-THREE" not in response.text
+
+    @pytest.mark.parametrize("where", ["TRASH", "SPAM"])
+    def test_a_label_only_on_a_spam_or_trashed_message_does_not_release_the_thread(
+        self, where, relay_on, gmail, client
+    ):
+        proxy(gmail).get_thread.return_value = gmail_thread([LABEL, where], ["INBOX"])
+
+        response = client.get(URL)
+
+        assert response.status_code == 403
+        assert response.json()["refusal"] == "thread_not_labelled"
+        assert_nothing_from_the_thread(response)
+
+
 class TestAnUnlabelledThread:
     @pytest.mark.parametrize(
         "first, second",

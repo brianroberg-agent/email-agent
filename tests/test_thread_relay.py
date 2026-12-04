@@ -192,6 +192,31 @@ class TestCarriesLabel:
         assert not thread_carries_label([message("m900001", ["", LABEL])], label_id)
 
 
+class TestSpamAndTrash:
+    """r1-2 / r2-4: a message in Spam or Trash is one the owner has not seen
+    or has thrown away. It neither grants the thread nor is returned."""
+
+    def test_messages_in_spam_or_trash_are_left_out(self):
+        kept, spam, trash = message("m900001", ["INBOX"]), message("m900002", ["SPAM"]), message("m900003", [LABEL, "TRASH"])
+
+        assert thread_relay.outside_spam_and_trash([kept, spam, trash]) == [kept]
+
+    def test_a_label_on_a_trashed_message_does_not_grant_the_thread(self):
+        messages = [message("m900001", ["INBOX"]), message("m900002", [LABEL, "TRASH"])]
+
+        assert not thread_carries_label(thread_relay.outside_spam_and_trash(messages), LABEL)
+
+    def test_drafts_and_sent_messages_stay(self):
+        messages = [message("m900001", ["SENT", LABEL]), message("m900002", ["DRAFT"])]
+
+        assert thread_relay.outside_spam_and_trash(messages) == messages
+
+    def test_only_the_exact_system_ids_count(self):
+        messages = [message("m900001", ["spam"]), message("m900002", ["Label_TRASH"])]
+
+        assert thread_relay.outside_spam_and_trash(messages) == messages
+
+
 class TestExtractText:
     def test_a_single_plain_part(self):
         payload = {"mimeType": "text/plain", "body": {"data": b64("Thursday works.")}}

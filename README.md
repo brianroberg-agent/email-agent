@@ -694,7 +694,7 @@ The dry run prints the layout it found, the two lines it would add (`EMAIL_AGENT
 **The check.**
 
 - The service fetches the thread from Gmail (through the proxy) for each request and looks at the labels Gmail reports. It takes only the thread id from the caller.
-- **A thread carries the label when at least one of its messages does.** Gmail keeps labels on messages, and a reply that arrives after the conversation was labelled may not carry the label itself; reading those replies is what the label is for. So one labelled message releases the whole thread: every message Gmail puts in it, whoever wrote it, including later ones and drafts. Each returned message says whether it carries the label itself (`carries_label`).
+- **A thread carries the label when at least one of its messages does.** Gmail keeps labels on messages, and a reply that arrives after the conversation was labelled may not carry the label itself; reading those replies is what the label is for. So one labelled message releases the whole thread: every message Gmail puts in it, whoever wrote it, including later ones and drafts. The exception is a message in Spam or Trash: it is not returned, and a label on it does not release the thread. Each returned message says whether it carries the label itself (`carries_label`).
 - The label check and the text come from the same proxy response.
 - Removing the label from the conversation in Gmail ends access at the next request. Nothing is cached.
 - A thread resource that is not shaped as expected (another thread's id, a message from another thread, `labelIds` that is not a list of strings, an undecodable body) is refused whole.
