@@ -680,6 +680,39 @@ class TestAValidTokenInEveryMode:
         assert not gmail.called
 
 
+class TestWhichRequestsGetARelayLogLine:
+    """r3-12: the relay line is written by the route, so a request the token
+    check refuses first has an auth line and no relay line."""
+
+    def relay_and_auth_lines(self, caplog):
+        relay = [r for r in caplog.records if r.name == RELAY_LOGGER]
+        auth = [r for r in caplog.records if r.name != RELAY_LOGGER and "auth:" in r.getMessage()]
+        return len(relay), len(auth)
+
+    def test_required_mode_without_a_token(self, relay_on, gmail, anonymous_client, caplog):
+        with caplog.at_level(logging.INFO):
+            assert anonymous_client.get(URL).status_code == 401
+
+        assert self.relay_and_auth_lines(caplog) == (0, 1)
+
+    def test_a_wrong_token(self, relay_on, gmail, anonymous_client, caplog):
+        with caplog.at_level(logging.INFO):
+            response = anonymous_client.get(URL, headers={"Authorization": f"Bearer {WRONG_API_TOKEN}"})
+
+        assert response.status_code == 401
+        assert self.relay_and_auth_lines(caplog) == (0, 1)
+
+    def test_optional_mode_without_a_token_is_refused_by_the_route_and_has_a_relay_line(
+        self, monkeypatch, relay_on, gmail, anonymous_client, caplog
+    ):
+        set_mode(monkeypatch, "optional")
+
+        with caplog.at_level(logging.INFO):
+            assert anonymous_client.get(URL).status_code == 401
+
+        assert self.relay_and_auth_lines(caplog)[0] == 1
+
+
 class TestOpenApi:
     @pytest.fixture
     def schema(self, client):

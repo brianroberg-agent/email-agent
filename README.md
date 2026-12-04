@@ -701,7 +701,7 @@ The dry run prints the layout it found, the two lines it would add (`EMAIL_AGENT
 
 **It needs a valid token in every mode.** In `optional` mode the other routes still serve a request with no token; this one answers 401. In `off` mode no token can be valid, so the route is unavailable.
 
-**Log lines.** One line per request to the route, from the Python logger `email_agent.relay` (to stderr, on the same terms as the auth lines above), plus one at start-up. They carry the thread id, the caller's name and a count or a refusal code; no header value and no message text:
+**Log lines.** One line per request that reaches the route, from the Python logger `email_agent.relay` (to stderr, on the same terms as the auth lines above), plus one at start-up. A request the token check refuses before the route (no token or a wrong one in `required` mode, a wrong one in `optional`) is logged as an `auth:` line instead and has no `relay:` line. They carry the thread id, the caller's name and a count or a refusal code; no header value and no message text:
 
 ```
 email-agent: INFO relay: on: the text of a thread that carries label id Label_900001 is returned to a caller with a valid token
