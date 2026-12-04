@@ -680,6 +680,29 @@ class TestAValidTokenInEveryMode:
         assert not gmail.called
 
 
+class TestNothingIsRememberedBetweenRequests:
+    """The README says removing the label ends access at the next request
+    and that nothing is cached."""
+
+    def test_a_thread_served_once_is_refused_once_the_label_is_gone(self, relay_on, gmail, client):
+        assert client.get(URL).status_code == 200
+
+        proxy(gmail).get_thread.return_value = gmail_thread(["INBOX"], ["INBOX"])
+        response = client.get(URL)
+
+        assert response.status_code == 403
+        assert_nothing_from_the_thread(response)
+        assert proxy(gmail).get_thread.call_count == 2
+
+    def test_a_thread_refused_once_is_served_once_the_label_is_there(self, relay_on, gmail, client):
+        proxy(gmail).get_thread.return_value = gmail_thread(["INBOX"], ["INBOX"])
+        assert client.get(URL).status_code == 403
+
+        proxy(gmail).get_thread.return_value = gmail_thread(["INBOX"], [LABEL])
+
+        assert client.get(URL).status_code == 200
+
+
 class TestWhichRequestsGetARelayLogLine:
     """r3-12: the relay line is written by the route, so a request the token
     check refuses first has an auth line and no relay line."""

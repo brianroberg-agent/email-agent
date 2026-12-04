@@ -717,7 +717,7 @@ This server requires access to an [api-proxy](https://github.com/brianroberg/api
 
 The proxy permits these Gmail API operations:
 - List and retrieve messages
-- Retrieve a thread (used only by `GET /threads/{thread_id}/text`)
+- Retrieve a thread (used by `GET /threads/{thread_id}/text`)
 - List and retrieve labels
 - Modify message labels (add/remove)
 - Trash/untrash messages

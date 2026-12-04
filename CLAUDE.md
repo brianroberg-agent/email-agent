@@ -49,7 +49,7 @@ The test suite uses mocked proxy client and LLM responses - no credentials requi
 - `gmail_utils.py` - Gmail message parsing utilities (header extraction, body decoding)
 - `message_builder.py` - RFC 2822 email construction for draft creation (base64url encoding for Gmail API)
 - `.env.example` - Template for environment variables
-- `deploy/enable_relay.py` - Rollout script for the relay setting in a Docker Compose deployment (dry run, one typed yes, rebuilds only this service); standard library only, not copied into the image
+- `deploy/enable_relay.py` - Rollout script for the relay setting in a Docker Compose deployment (dry run, one typed yes, rebuilds only this service); standard library only; the Dockerfile copies the top-level `*.py` files, which does not take it
 - `tests/` - Test suite
   - `conftest.py` - Shared fixtures and sample data (an autouse fixture sets auth to `required` with one synthetic token; the `client` fixture sends it, `anonymous_client` does not)
   - `test_auth.py` - Settings parsing, the allow/refuse decision, the middleware on its own

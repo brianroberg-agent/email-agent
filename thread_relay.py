@@ -4,8 +4,9 @@ extraction, as functions over values.
 `GET /threads/{thread_id}/text` returns the text of a thread's messages only
 when the thread carries one configured Gmail label, which the mailbox owner
 applies by hand. This module holds the decisions; the route in
-`email_server.py` does the I/O. Nothing here reads the environment, the
-network or the clock.
+`email_server.py` does the I/O: these functions take values (the
+environment as a mapping, the thread as the proxy returned it) and return
+values.
 """
 
 import base64
