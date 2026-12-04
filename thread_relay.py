@@ -239,6 +239,34 @@ def _decode(data: object) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def _sent_as_attachment(part: dict) -> bool:
+    if "headers" not in part:
+        return False
+    disposition = _headers(part).get("content-disposition", "")
+    return disposition.strip().lower().startswith("attachment")
+
+
+def _is_attachment(part: dict) -> bool:
+    """A part with a file name, or one sent with Content-Disposition
+    attachment (a text file attached without a name has only that)."""
+    return bool(part.get("filename")) or _sent_as_attachment(part)
+
+
+def has_attachment_disposition(part: object, depth: int = 0) -> bool:
+    """True when any part of a payload was sent with Content-Disposition
+    attachment, named or not."""
+    if depth > MAX_PART_DEPTH:
+        raise MalformedThread("a message's parts are nested too deeply")
+    if not isinstance(part, dict):
+        raise MalformedThread("a message part is not an object")
+    if _sent_as_attachment(part):
+        return True
+    parts = part.get("parts", [])
+    if not isinstance(parts, list):
+        raise MalformedThread("a message's parts are not a list")
+    return any(has_attachment_disposition(child, depth + 1) for child in parts)
+
+
 def _find_text(part: object, wanted: str, depth: int) -> str | None:
     """The decoded body of the first part of type `wanted` that is not an
     attachment, searching depth-first; None when there is none."""
@@ -250,7 +278,7 @@ def _find_text(part: object, wanted: str, depth: int) -> str | None:
     if not isinstance(mime_type, str):
         raise MalformedThread("a message part's mimeType is not text")
     mime_type = mime_type.lower()
-    if part.get("filename"):
+    if _is_attachment(part):
         return None
     if mime_type.startswith("multipart/"):
         parts = part.get("parts", [])

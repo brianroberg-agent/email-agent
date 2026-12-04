@@ -295,6 +295,29 @@ class TestSpamAndTrash:
         assert_nothing_from_the_thread(response)
 
 
+class TestANamelessAttachment:
+    def test_it_is_not_returned_and_the_message_says_it_has_an_attachment(
+        self, relay_on, gmail, client
+    ):
+        thread = gmail_thread([LABEL], [])
+        thread["messages"][0]["payload"]["parts"] = [
+            {
+                "mimeType": "text/plain",
+                "filename": "",
+                "headers": [{"name": "Content-Disposition", "value": "attachment"}],
+                "body": {"data": b64("CANARY-ATTACHED-TEXT")},
+            },
+            {"mimeType": "text/plain", "body": {"data": b64("CANARY-TEXT-ONE")}},
+        ]
+        proxy(gmail).get_thread.return_value = thread
+
+        response = client.get(URL)
+        first = response.json()["untrusted_content"]["messages"][0]
+
+        assert (first["text"], first["has_attachments"]) == ("CANARY-TEXT-ONE", True)
+        assert "CANARY-ATTACHED-TEXT" not in response.text
+
+
 class TestAnUnlabelledThread:
     @pytest.mark.parametrize(
         "first, second",

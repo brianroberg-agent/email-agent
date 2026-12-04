@@ -61,6 +61,7 @@ from proxy_client import (
 from thread_relay import (
     UNTRUSTED_NOTICE,
     MalformedThread,
+    has_attachment_disposition,
     hand_applied_label_ids,
     is_valid_thread_id,
     load_relay_settings,
@@ -1874,7 +1875,10 @@ def relayed_messages(
     return [
         RelayedMessage(
             **relayed_message(message, label_id),
-            has_attachments=has_attachments(message["payload"]),
+            has_attachments=(
+                has_attachments(message["payload"])
+                or has_attachment_disposition(message["payload"])
+            ),
         )
         for message in messages
     ]

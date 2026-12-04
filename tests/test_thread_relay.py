@@ -323,6 +323,40 @@ class TestExtractText:
             extract_text(payload)
 
 
+ATTACHED_TEXT = {
+    "mimeType": "text/plain",
+    "filename": "",
+    "headers": [{"name": "Content-Disposition", "value": "Attachment"}],
+    "body": {"data": b64("ATTACHED-TEXT-FILE")},
+}
+BODY_TEXT = {"mimeType": "text/plain", "body": {"data": b64("the body")}}
+
+
+class TestANamelessAttachment:
+    """r1-3: a part sent as an attachment is not the message's text, with or
+    without a file name."""
+
+    def test_it_is_not_taken_for_the_body(self):
+        payload = {"mimeType": "multipart/mixed", "parts": [ATTACHED_TEXT, BODY_TEXT]}
+
+        assert extract_text(payload) == ("the body", "plain")
+
+    def test_alone_it_leaves_the_message_without_text(self):
+        assert extract_text({"mimeType": "multipart/mixed", "parts": [ATTACHED_TEXT]}) == ("", "none")
+
+    def test_the_message_is_reported_as_having_an_attachment(self):
+        payload = {"mimeType": "multipart/mixed", "parts": [BODY_TEXT, {"mimeType": "multipart/mixed", "parts": [ATTACHED_TEXT]}]}
+
+        assert thread_relay.has_attachment_disposition(payload) is True
+        assert thread_relay.has_attachment_disposition({"mimeType": "multipart/mixed", "parts": [BODY_TEXT]}) is False
+
+    def test_an_inline_part_is_still_the_body(self):
+        inline = {**BODY_TEXT, "headers": [{"name": "Content-Disposition", "value": "inline"}]}
+
+        assert extract_text(inline) == ("the body", "plain")
+        assert thread_relay.has_attachment_disposition(inline) is False
+
+
 class TestHtmlToText:
     def test_script_style_and_head_are_dropped(self):
         html = (
