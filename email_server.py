@@ -1872,7 +1872,7 @@ def relayed_messages(
     messages = outside_spam_and_trash(thread_messages(resource, thread_id))
     if not thread_carries_label(messages, label_id):
         return None
-    return [
+    relayed = [
         RelayedMessage(
             **relayed_message(message, label_id),
             has_attachments=(
@@ -1882,6 +1882,13 @@ def relayed_messages(
         )
         for message in messages
     ]
+    try:
+        # What cannot be written as JSON (a lone surrogate) is found here,
+        # before anything is logged as returned.
+        json.dumps([m.model_dump() for m in relayed], ensure_ascii=False).encode("utf-8")
+    except (UnicodeError, ValueError):
+        raise MalformedThread("a message holds text that cannot be encoded") from None
+    return relayed
 
 
 def relay_refusal(

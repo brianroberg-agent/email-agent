@@ -588,6 +588,27 @@ class TestUpstreamAnswers:
         assert_nothing_from_the_thread(response)
 
 
+class TestTextThatCannotBeEncoded:
+    """r1-7: a lone surrogate cannot be written as JSON. It used to be a 500
+    after the log had already said the messages were returned."""
+
+    def test_it_is_a_malformed_thread_refusal_and_no_success_is_logged(
+        self, relay_on, gmail, client, caplog
+    ):
+        thread = gmail_thread([LABEL], [])
+        thread["messages"][1]["payload"]["headers"][2]["value"] = "X\ud800Y"  # Subject
+        proxy(gmail).get_thread.return_value = thread
+
+        with caplog.at_level(logging.INFO, logger=RELAY_LOGGER):
+            response = client.get(URL)
+
+        assert response.status_code == 502
+        assert response.json()["refusal"] == "malformed_thread"
+        assert_nothing_from_the_thread(response)
+        lines = [r.getMessage() for r in caplog.records if r.name == RELAY_LOGGER]
+        assert len(lines) == 1 and "refused" in lines[0]
+
+
 RELAY_UNAUTHORIZED = {
     "detail": "This route needs a valid bearer token in every EMAIL_AGENT_AUTH mode"
 }
