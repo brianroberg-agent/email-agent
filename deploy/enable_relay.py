@@ -225,12 +225,28 @@ def dry_run_state(output: str, project: str, service: str) -> str | None:
     return "Running" if all(state == "Running" for state in states) else states[-1]
 
 
+_STARTUP_LINE = re.compile(r"(?:^|\s)relay: (?:on|off)\b")
+
+
+def startup_line(logs: str) -> str | None:
+    """The newest line in which the service says, at start-up, whether the
+    relay is on, when the server came up after it ("Uvicorn running on");
+    None otherwise. Request lines also begin "relay:" and are not it."""
+    lines = logs.splitlines()
+    starts = [i for i, line in enumerate(lines) if _STARTUP_LINE.search(line)]
+    if not starts:
+        return None
+    if not any("Uvicorn running on" in line for line in lines[starts[-1] + 1 :]):
+        return None
+    return lines[starts[-1]]
+
+
 def relay_is_on(logs: str, label_id: str) -> bool:
-    """True when the service's last `relay:` log line says the relay is on
-    for exactly this label id."""
-    lines = [line for line in logs.splitlines() if " relay: " in f" {line}"]
-    return bool(lines) and re.search(
-        rf"relay: on: .*label id {re.escape(label_id)}(?![A-Za-z0-9_-])", lines[-1]
+    """True when the service's newest start-up line says the relay is on for
+    exactly this label id and the server came up after it."""
+    line = startup_line(logs)
+    return line is not None and re.search(
+        rf"relay: on: .*label id {re.escape(label_id)}(?![A-Za-z0-9_-])", line
     ) is not None
 
 
@@ -550,8 +566,7 @@ class Rollout:
                 out(f"STOPPED: '{service}' is refusing to start (see its log). The edits are still in the files.")
                 break
             if relay_is_on(logs, label):
-                line = [text for text in logs.splitlines() if "relay: " in text][-1]
-                out(f"Verified, from the service's log: {line.strip()}")
+                out(f"Verified, from the service's log: {startup_line(logs).strip()}")
                 out("")
                 out("DONE. Left to do by hand:")
                 out(f"  - commit the compose file edit in {self.stack} (.env stays uncommitted)")

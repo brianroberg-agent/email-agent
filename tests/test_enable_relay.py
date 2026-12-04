@@ -65,6 +65,10 @@ EMAIL_AGENT_AUTH=optional
 PROTECTED_LABEL_IDS={LABEL}
 """
 
+SERVING = "INFO:     Uvicorn running on http://0.0.0.0:8081\n"
+ON_LINE = "email-agent: INFO " + thread_relay.startup_message(thread_relay.RelaySettings(LABEL))[1] + "\n"
+OFF_LINE = "email-agent: INFO " + thread_relay.startup_message(thread_relay.RelaySettings(None))[1] + "\n"
+
 CHANGING = ("up", "pull", "build", "restart", "down", "rm", "stop", "start", "kill", "exec")
 
 
@@ -553,8 +557,8 @@ class TestVerification:
     def test_the_line_it_waits_for_is_the_one_the_service_logs(self):
         line = "email-agent: INFO " + thread_relay.startup_message(thread_relay.RelaySettings(LABEL))[1]
 
-        assert enable_relay.relay_is_on(line + "\n", LABEL)
-        assert not enable_relay.relay_is_on(line.replace(LABEL, "Label_900002") + "\n", LABEL)
+        assert enable_relay.relay_is_on(line + "\n" + SERVING, LABEL)
+        assert not enable_relay.relay_is_on(line.replace(LABEL, "Label_900002") + "\n" + SERVING, LABEL)
 
     def test_the_label_grammar_is_the_services(self):
         for value in ["Label_1", "Label_ab-C_9", "INBOX", "Label_", "label_1", "Label_" + "9" * 65]:
@@ -824,3 +828,36 @@ class TestAnInterruptionAfterTheYes:
         assert status == "interrupt"
         assert files(stack) != before
         assert "STOPPED" in output and "still in the files" in output and "UNDO" in output.split("STOPPED")[-1]
+
+
+class TestTheStartUpLineIsWhatIsVerified:
+    """r3-4: request lines also begin "relay:", and a start-up line is not
+    proof the server came up."""
+
+    def test_a_request_line_after_the_start_up_line_does_not_hide_it(self):
+        logs = ON_LINE + SERVING + "email-agent: WARNING relay: refused thread 18f0000000900001 for 'tests' (thread_not_labelled)\n"
+
+        assert enable_relay.relay_is_on(logs, LABEL)
+
+    def test_a_returned_line_does_not_hide_it_either(self):
+        logs = ON_LINE + SERVING + "email-agent: INFO relay: thread 18f0000000900001: 2 messages returned to 'tests'\n"
+
+        assert enable_relay.relay_is_on(logs, LABEL)
+
+    def test_on_without_the_server_coming_up_is_not_verified(self):
+        logs = ON_LINE + "ERROR:    [Errno 98] error while attempting to bind on address ('0.0.0.0', 8081)\n"
+
+        assert not enable_relay.relay_is_on(logs, LABEL)
+
+    def test_the_newest_start_counts(self):
+        assert not enable_relay.relay_is_on(ON_LINE + SERVING + OFF_LINE + SERVING, LABEL)
+        assert enable_relay.relay_is_on(OFF_LINE + SERVING + ON_LINE + SERVING, LABEL)
+        assert not enable_relay.relay_is_on(ON_LINE + SERVING + ON_LINE, LABEL)
+
+    def test_the_line_printed_as_verified_is_the_start_up_line(self, stack, host, tmp_path):
+        host.log_override = ON_LINE + SERVING + "email-agent: WARNING relay: refused thread 18f0000000900001 for 'tests' (thread_not_labelled)\n"
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 0
+        assert "Verified, from the service's log: " + ON_LINE.strip() in output
