@@ -61,9 +61,11 @@ from proxy_client import (
 from thread_relay import (
     UNTRUSTED_NOTICE,
     MalformedThread,
+    hand_applied_label_ids,
     is_valid_thread_id,
     load_relay_settings,
     logger as relay_logger,
+    refuse_hand_applied_label,
     relayed_message,
     startup_message as relay_startup_message,
     thread_carries_label,
@@ -1154,8 +1156,9 @@ async def resolve_label_id(client, label_name: str) -> str:
         The label ID to use with Gmail API.
 
     Raises:
-        ValueError: If the label name is TRASH or SPAM (see below), or if a
-            user label of that name is not found.
+        ValueError: If the label name is TRASH or SPAM (see below), if a
+            user label of that name is not found, or if it is a label only
+            the mailbox owner applies (the relay label, when configured).
     """
     # Refused here -- the one place every label route resolves through -- and
     # before any proxy I/O. Any future label route inherits the refusal by
@@ -1175,6 +1178,8 @@ async def resolve_label_id(client, label_name: str) -> str:
     result = await client.list_labels()
     for label in result.get("labels", []):
         if label.get("name") == label_name:
+            # Second line behind the proxy's own refusal (api-proxy #27).
+            refuse_hand_applied_label(label.get("id"), hand_applied_label_ids(RELAY_SETTINGS))
             return label.get("id")
 
     raise ValueError(f"Label '{label_name}' not found")

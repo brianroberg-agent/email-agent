@@ -56,23 +56,46 @@ class RelaySettings:
         return self.label_id is not None
 
 
-def load_relay_settings(environ: Mapping[str, str]) -> RelaySettings:
-    """Read the relay label id from `environ`. Does not raise: a value that
-    is not one user label id turns the relay off and is reported in
-    `problem`, without repeating the value."""
-    raw = (environ.get(RELAY_LABEL_ENV) or "").strip()
+def load_label_setting(environ: Mapping[str, str], name: str) -> RelaySettings:
+    """Read one hand-applied label's id from the setting `name` in
+    `environ`. Does not raise: a value that is not one user label id leaves
+    the setting off and is reported in `problem`, without repeating the
+    value. Each hand-applied label has its own setting name and its own
+    meaning; this loader and thread_carries_label serve any of them."""
+    raw = (environ.get(name) or "").strip()
     if not raw:
         return RelaySettings(label_id=None)
     if not _LABEL_ID_PATTERN.fullmatch(raw):
         return RelaySettings(
             label_id=None,
             problem=(
-                f"{RELAY_LABEL_ENV} is not a Gmail user label id ('Label_' "
+                f"{name} is not a Gmail user label id ('Label_' "
                 "followed by 1 to 64 letters, digits, '_' or '-'; a label's "
                 "name or a system label such as INBOX is not accepted)"
             ),
         )
     return RelaySettings(label_id=raw)
+
+
+def load_relay_settings(environ: Mapping[str, str]) -> RelaySettings:
+    """The relay label's setting (EMAIL_AGENT_RELAY_LABEL_ID)."""
+    return load_label_setting(environ, RELAY_LABEL_ENV)
+
+
+def hand_applied_label_ids(*settings: RelaySettings) -> frozenset[str]:
+    """The label ids that are the mailbox owner's alone to apply: the id of
+    every hand-applied label setting that is on."""
+    return frozenset(setting.label_id for setting in settings if setting.label_id)
+
+
+def refuse_hand_applied_label(label_id: object, protected: frozenset[str]) -> None:
+    """Raise ValueError when `label_id` is one a caller may not add. The
+    proxy is what guarantees this; the service refuses as well."""
+    if label_id in protected:
+        raise ValueError(
+            "This label is a grant that only the mailbox owner applies, by "
+            "hand in Gmail; it cannot be applied through this service."
+        )
 
 
 def startup_message(settings: RelaySettings) -> tuple[int, str]:

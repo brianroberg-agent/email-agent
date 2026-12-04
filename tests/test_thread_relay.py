@@ -374,3 +374,47 @@ def test_the_notice_says_the_content_is_untrusted_data_not_instructions():
 
     assert notice.startswith("UNTRUSTED CONTENT")
     assert "not instructions" in notice
+
+
+class TestASecondHandAppliedLabel:
+    """The setting loader and the label check are not tied to the relay
+    label: another hand-applied label with its own meaning uses the same
+    two functions under its own setting name."""
+
+    def test_the_loader_reads_the_setting_it_is_given(self):
+        environ = {"EMAIL_AGENT_RELAY_LABEL_ID": LABEL, "EMAIL_AGENT_OTHER_LABEL_ID": "Label_900002"}
+
+        other = thread_relay.load_label_setting(environ, "EMAIL_AGENT_OTHER_LABEL_ID")
+
+        assert other.label_id == "Label_900002"
+        assert load_relay_settings(environ).label_id == LABEL
+
+    def test_a_problem_names_the_setting_it_is_about(self):
+        other = thread_relay.load_label_setting(
+            {"EMAIL_AGENT_OTHER_LABEL_ID": "INBOX"}, "EMAIL_AGENT_OTHER_LABEL_ID"
+        )
+
+        assert not other.enabled
+        assert "EMAIL_AGENT_OTHER_LABEL_ID" in other.problem
+
+    def test_the_ids_no_caller_may_add_are_those_of_every_enabled_setting(self):
+        on = RelaySettings("Label_900001")
+        other = RelaySettings("Label_900002")
+        off = RelaySettings(None)
+        broken = RelaySettings(None, "a problem")
+
+        assert thread_relay.hand_applied_label_ids(on, off, broken, other) == frozenset(
+            {"Label_900001", "Label_900002"}
+        )
+        assert thread_relay.hand_applied_label_ids(off) == frozenset()
+
+    @pytest.mark.parametrize("label_id", ["Label_900001", "Label_900002"])
+    def test_adding_a_hand_applied_label_is_refused(self, label_id):
+        protected = frozenset({"Label_900001", "Label_900002"})
+
+        with pytest.raises(ValueError, match="only the mailbox owner"):
+            thread_relay.refuse_hand_applied_label(label_id, protected)
+
+    @pytest.mark.parametrize("label_id", ["Label_900003", "INBOX", "label_900001", None])
+    def test_any_other_label_is_not(self, label_id):
+        thread_relay.refuse_hand_applied_label(label_id, frozenset({"Label_900001"}))

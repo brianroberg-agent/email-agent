@@ -534,3 +534,67 @@ class TestStartupLine:
 
         (record,) = [r for r in caplog.records if r.name == RELAY_LOGGER]
         assert record.levelno == logging.ERROR
+
+
+SYNTHETIC_LABELS = {
+    "labels": [
+        {"id": LABEL, "name": "synthetic/relay-ok", "type": "user"},
+        {"id": "Label_900002", "name": "synthetic/other", "type": "user"},
+    ]
+}
+
+
+class TestTheAgentDoesNotGrantTheLabel:
+    """The proxy is what guarantees a caller cannot add the relay label
+    (api-proxy #27). This service's own label routes refuse it too, as a
+    second line, once the label is configured."""
+
+    def test_apply_label_refuses_the_relay_label_and_makes_no_write(self, relay_on, gmail, client):
+        proxy(gmail).list_labels.return_value = SYNTHETIC_LABELS
+
+        response = client.post(
+            "/apply-label", json={"email_id": "m900001", "label_name": "synthetic/relay-ok"}
+        )
+
+        assert response.status_code == 400
+        assert "only the mailbox owner" in response.json()["detail"]
+        assert not proxy(gmail).modify_message.called
+
+    def test_bulk_actions_refuses_it_and_carries_on_with_the_rest(self, relay_on, gmail, client):
+        proxy(gmail).list_labels.return_value = SYNTHETIC_LABELS
+
+        response = client.post(
+            "/bulk-actions",
+            json={
+                "actions": [
+                    {"email_id": "m900001", "operations": ["apply_label:synthetic/relay-ok", "mark_read"]}
+                ]
+            },
+        )
+
+        (result,) = response.json()["results"]
+        assert result["success"] is False
+        assert "only the mailbox owner" in result["error"]
+        assert proxy(gmail).modify_message.mock_calls == [
+            call("m900001", remove_label_ids=["UNREAD"])
+        ]
+
+    def test_another_label_is_applied_as_before(self, relay_on, gmail, client):
+        proxy(gmail).list_labels.return_value = SYNTHETIC_LABELS
+
+        response = client.post(
+            "/apply-label", json={"email_id": "m900001", "label_name": "synthetic/other"}
+        )
+
+        assert response.status_code == 200
+        proxy(gmail).modify_message.assert_awaited_once_with("m900001", add_label_ids=["Label_900002"])
+
+    def test_with_the_setting_unset_the_same_label_is_applied_as_today(self, relay_off, gmail, client):
+        proxy(gmail).list_labels.return_value = SYNTHETIC_LABELS
+
+        response = client.post(
+            "/apply-label", json={"email_id": "m900001", "label_name": "synthetic/relay-ok"}
+        )
+
+        assert response.status_code == 200
+        proxy(gmail).modify_message.assert_awaited_once_with("m900001", add_label_ids=[LABEL])
