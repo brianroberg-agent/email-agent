@@ -177,11 +177,18 @@ def set_env_value(text: str, name: str, value: str) -> str:
 # -- pure: reading what the tools said --------------------------------------
 
 
-def dry_run_problems(output: str, service: str) -> list[str]:
+def container_pattern(project: str, service: str) -> re.Pattern:
+    """Compose's name for a container of `service` in `project`
+    (project-service-N), with the hash prefix it gives one being replaced."""
+    return re.compile(rf"(?:[0-9a-f]+_)?{re.escape(project)}[-_]{re.escape(service)}[-_]\d+")
+
+
+def dry_run_problems(output: str, project: str, service: str) -> list[str]:
     """Problems with Compose's dry run for `up -d --no-deps SERVICE`: a line
-    about another container, or a line this script does not recognise."""
+    about a container that is not this project's container for the service,
+    or a line this script does not recognise."""
     problems = []
-    container = re.compile(rf"(?:[0-9a-f]+_)?[A-Za-z0-9_.-]*[-_]{re.escape(service)}[-_]\d+")
+    container = container_pattern(project, service)
     for line in output.splitlines():
         if not line.strip() or _DRY_RUN_HEADER.fullmatch(line):
             continue
@@ -302,6 +309,10 @@ class Rollout:
         if self.before is None:
             self.problems.append("'docker compose config --format json' failed or did not print JSON")
             return
+        self.project = self.before.get("name")
+        if not isinstance(self.project, str) or not self.project:
+            self.problems.append("the resolved configuration has no project name, so the containers cannot be told apart")
+            return
         services = self.before.get("services") or {}
         if service not in services:
             self.problems.append(f"the stack has no service '{service}'")
@@ -321,7 +332,7 @@ class Rollout:
         else:
             out(f"Proxy: '{proxy}' lists {label} in {setting}.")
             status, proxy_dry = self.compose("up", "-d", "--no-deps", "--dry-run", proxy)
-            if status != 0 or dry_run_problems(proxy_dry, proxy) or dry_run_recreates(proxy_dry):
+            if status != 0 or dry_run_problems(proxy_dry, self.project, proxy) or dry_run_recreates(proxy_dry):
                 self.problems.append(
                     f"the proxy's protection is configured but is not running: Compose would "
                     f"recreate '{proxy}' (or its dry run could not be read). Deploy the proxy first."
@@ -382,7 +393,7 @@ class Rollout:
             out(f"    {line}")
         if status != 0:
             self.problems.append("Compose's dry run failed")
-        self.problems.extend(dry_run_problems(service_dry, service))
+        self.problems.extend(dry_run_problems(service_dry, self.project, service))
         out("")
         for line in self.undo_lines():
             out(line)
@@ -449,7 +460,7 @@ class Rollout:
                 )
 
         status, service_dry = self.compose("up", "-d", "--no-deps", "--dry-run", service)
-        problems = dry_run_problems(service_dry, service)
+        problems = dry_run_problems(service_dry, self.project, service)
         if status != 0 or problems:
             return self.put_back("; ".join(problems) or "Compose's dry run failed")
 

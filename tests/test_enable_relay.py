@@ -627,3 +627,37 @@ class TestEnvText:
     def test_another_value_or_a_repeated_or_exported_name_is_refused(self, existing):
         with pytest.raises(enable_relay.Refused):
             enable_relay.set_env_value("A=1\n" + existing, NAME, LABEL)
+
+
+class TestTheContainerNameIsExact:
+    """r3-5: the dry run's container must be this project's container for
+    this service, not one whose name merely ends the same way."""
+
+    @pytest.mark.parametrize(
+        ("line", "service"),
+        [
+            (" Container stack-x-email-agent-1 Recreate", "email-agent"),
+            (" Container otherproject-email-agent-1 Recreate", "email-agent"),
+            (" Container stack-email-agent-1 Recreate", "agent"),
+            (" Container stack-calendar-api-proxy-1 Running", "api-proxy"),
+        ],
+    )
+    def test_a_container_of_another_service_or_project_is_a_problem(self, line, service):
+        assert enable_relay.dry_run_problems(line + "\n", "stack", service)
+
+    @pytest.mark.parametrize(
+        "name", ["stack-email-agent-1", "stack_email-agent_1", "0a1b2c3d4e5f_stack-email-agent-1"]
+    )
+    def test_this_projects_container_for_the_service_is_not(self, name):
+        assert enable_relay.dry_run_problems(f" Container {name} Recreate\n", "stack", "email-agent") == []
+
+    def test_a_project_name_is_not_read_as_a_pattern(self):
+        assert enable_relay.dry_run_problems(" Container stXck-email-agent-1 Running\n", "st.ck", "email-agent")
+
+    def test_a_configuration_with_no_project_name_is_refused(self, stack, host, tmp_path):
+        resolved = host.resolved
+        host.resolved = lambda: {k: v for k, v in resolved().items() if k != "name"}
+
+        status, output, _ = run_script(stack, host, tmp_path, "--dry-run")
+
+        assert status == 2 and "project name" in output
