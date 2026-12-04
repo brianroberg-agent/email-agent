@@ -88,6 +88,8 @@ class FakeHost:
         self.leak_to: str | None = None
         self.log_override: str | None = None
         self.no_build_context = False
+        self.silent_dry_run: set[str] = set()
+        self.envs: list[dict] = []
         self.started = self.resolved()
 
     # -- what Compose would resolve -------------------------------------
@@ -136,6 +138,7 @@ class FakeHost:
         if argv[:2] == ["docker", "compose"]:
             assert Path(cwd) == self.stack
             assert (env or {}).get("COMPOSE_BAKE") == "false"
+            self.envs.append(dict(env))
             rest = argv[2:]
             if rest == ["version"]:
                 return 0, "Docker Compose version v5.5.1\n"
@@ -144,6 +147,8 @@ class FakeHost:
             if rest[0] == "up" and "--dry-run" in rest:
                 assert "--build" not in rest
                 service = rest[-1]
+                if service in self.silent_dry_run:
+                    return 0, ""
                 now = self.resolved()["services"][service]
                 state = "Running" if now == self.started["services"][service] else "Recreate"
                 lines = [f" Container stack-{service}-1 {state}"] + self.extra_dry_run_lines
@@ -661,3 +666,45 @@ class TestTheContainerNameIsExact:
         status, output, _ = run_script(stack, host, tmp_path, "--dry-run")
 
         assert status == 2 and "project name" in output
+
+
+class TestADryRunThatSaysNothing:
+    """r3-1: no line about the container is not the same as "Running"."""
+
+    def test_a_silent_proxy_dry_run_is_refused(self, stack, host, tmp_path):
+        host.started["services"]["api-proxy"]["environment"]["PROTECTED_LABEL_IDS"] = ""
+        host.silent_dry_run = {"api-proxy"}
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 2 and "not running" in output
+        assert host.changing_calls() == []
+
+    def test_a_silent_dry_run_for_the_service_is_refused(self, stack, host, tmp_path):
+        host.silent_dry_run = {"email-agent"}
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 2 and "said nothing about" in output
+        assert host.changing_calls() == []
+
+    def test_the_state_is_read_from_this_containers_line_only(self):
+        state = enable_relay.dry_run_state
+
+        assert state(" Container stack-api-proxy-1 Running\n", "stack", "api-proxy") == "Running"
+        assert state(" Container stack-api-proxy-1 Recreate\n", "stack", "api-proxy") == "Recreate"
+        assert state(" Container stack-other-1 Running\n", "stack", "api-proxy") is None
+        assert state("", "stack", "api-proxy") is None
+
+    def test_compose_is_asked_for_plain_progress_whatever_the_operator_set(self, stack, host, tmp_path):
+        run_script(stack, host, tmp_path, "--dry-run")
+
+        assert host.envs and all(env.get("COMPOSE_PROGRESS") == "plain" for env in host.envs)
+
+    def test_compose_file_set_in_the_env_file_is_refused(self, stack, host, tmp_path):
+        (stack / ".env").write_text(ENV + "COMPOSE_FILE=other.yml\n")
+        host.started = host.resolved()
+
+        status, output, _ = run_script(stack, host, tmp_path, "--dry-run")
+
+        assert status == 2 and "COMPOSE_FILE" in output

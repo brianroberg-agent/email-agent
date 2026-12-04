@@ -200,11 +200,19 @@ def dry_run_problems(output: str, project: str, service: str) -> list[str]:
     return problems
 
 
-def dry_run_recreates(output: str) -> bool:
-    return any(
-        (match := _DRY_RUN_LINE.fullmatch(line)) and match.group(2) != "Running"
+def dry_run_state(output: str, project: str, service: str) -> str | None:
+    """What Compose's dry run says it would do with this project's container
+    for `service` ("Running" when it would leave it alone), or None when no
+    line is about that container. Silence is not "Running"."""
+    container = container_pattern(project, service)
+    states = [
+        match.group(2)
         for line in output.splitlines()
-    )
+        if (match := _DRY_RUN_LINE.fullmatch(line)) and container.fullmatch(match.group(1))
+    ]
+    if not states:
+        return None
+    return "Running" if all(state == "Running" for state in states) else states[-1]
 
 
 def relay_is_on(logs: str, label_id: str) -> bool:
@@ -255,7 +263,7 @@ class Rollout:
         self.warnings: list[str] = []
 
     def compose(self, *rest):
-        return self.run(["docker", "compose", *rest], cwd=self.stack, env={"COMPOSE_BAKE": "false"})
+        return self.run(["docker", "compose", *rest], cwd=self.stack, env={"COMPOSE_BAKE": "false", "COMPOSE_PROGRESS": "plain"})
 
     def git(self, *rest):
         return self.run(["git", "-C", str(self.checkout), *rest], env={"GIT_TERMINAL_PROMPT": "0"})
@@ -301,6 +309,8 @@ class Rollout:
         self.env_file = self.stack / ".env"
         self.compose_text = self.compose_file.read_text()
         self.env_text = self.env_file.read_text() if self.env_file.exists() else ""
+        if re.search(r"(?m)^\s*(export\s+)?COMPOSE_FILE\s*=", self.env_text):
+            self.problems.append("COMPOSE_FILE is set in .env; this script edits the stack directory's one compose file only")
         out(f"Compose file: {self.compose_file}")
         out(f"Settings file: {self.env_file}")
         out(self.compose("version")[1].strip())
@@ -332,10 +342,14 @@ class Rollout:
         else:
             out(f"Proxy: '{proxy}' lists {label} in {setting}.")
             status, proxy_dry = self.compose("up", "-d", "--no-deps", "--dry-run", proxy)
-            if status != 0 or dry_run_problems(proxy_dry, self.project, proxy) or dry_run_recreates(proxy_dry):
+            if (
+                status != 0
+                or dry_run_problems(proxy_dry, self.project, proxy)
+                or dry_run_state(proxy_dry, self.project, proxy) != "Running"
+            ):
                 self.problems.append(
                     f"the proxy's protection is configured but is not running: Compose would "
-                    f"recreate '{proxy}' (or its dry run could not be read). Deploy the proxy first."
+                    f"recreate '{proxy}' (or its dry run did not say the container is running as configured). Deploy the proxy first."
                 )
 
         # Where the service is built from.
@@ -394,6 +408,8 @@ class Rollout:
         if status != 0:
             self.problems.append("Compose's dry run failed")
         self.problems.extend(dry_run_problems(service_dry, self.project, service))
+        if dry_run_state(service_dry, self.project, service) is None:
+            self.problems.append(f"Compose's dry run said nothing about the container of '{service}'")
         out("")
         for line in self.undo_lines():
             out(line)
@@ -461,6 +477,8 @@ class Rollout:
 
         status, service_dry = self.compose("up", "-d", "--no-deps", "--dry-run", service)
         problems = dry_run_problems(service_dry, self.project, service)
+        if dry_run_state(service_dry, self.project, service) is None:
+            problems.append(f"Compose's dry run said nothing about the container of '{service}'")
         if status != 0 or problems:
             return self.put_back("; ".join(problems) or "Compose's dry run failed")
 
