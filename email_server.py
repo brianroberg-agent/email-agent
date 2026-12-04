@@ -530,7 +530,7 @@ class RelayedMessage(BaseModel):
     bcc: list[str]
     subject: str
     text: str = Field(..., description="The message's plain text, complete. Untrusted: written by the sender")
-    text_source: str = Field(..., description="'plain' (a text/plain part), 'html' (a text/html part with its markup removed) or 'none' (no text part; text is empty)")
+    text_source: str = Field(..., description="'plain' (a text/plain part), 'html' (a text/html part with its markup removed), 'html_too_large' (the only text part is HTML over the size this service parses; text is empty) or 'none' (no text part; text is empty)")
     has_attachments: bool = Field(..., description="Attachments are not returned")
     carries_label: bool = Field(..., description="Whether this message itself carries the relay label. The thread is released when any one message does")
 
@@ -1860,6 +1860,25 @@ THREAD_NOT_LABELLED_ERROR = (
 )
 
 
+def relayed_messages(
+    resource: object, thread_id: str, label_id: str | None
+) -> list[RelayedMessage] | None:
+    """The messages to return for a fetched thread resource, or None when
+    the thread does not carry the label. The label check and the text use
+    the same resource. Raises MalformedThread for a resource that is not
+    shaped as expected."""
+    messages = thread_messages(resource, thread_id)
+    if not thread_carries_label(messages, label_id):
+        return None
+    return [
+        RelayedMessage(
+            **relayed_message(message, label_id),
+            has_attachments=has_attachments(message["payload"]),
+        )
+        for message in messages
+    ]
+
+
 def relay_refusal(
     status_code: int, refusal: str, error: str, thread_id: str = "", caller: str | None = None
 ) -> JSONResponse:
@@ -1951,18 +1970,14 @@ async def thread_text(thread_id: str, request: Request):
         return relay_refusal(502, "upstream_error", format_proxy_error(e), thread_id, caller)
 
     try:
-        messages = thread_messages(resource, thread_id)
-        if not thread_carries_label(messages, settings.label_id):
+        # Off the event loop: this is CPU work on input the senders chose.
+        relayed = await asyncio.to_thread(
+            relayed_messages, resource, thread_id, settings.label_id
+        )
+        if relayed is None:
             return relay_refusal(
                 403, "thread_not_labelled", THREAD_NOT_LABELLED_ERROR, thread_id, caller
             )
-        relayed = [
-            RelayedMessage(
-                **relayed_message(message, settings.label_id),
-                has_attachments=has_attachments(message["payload"]),
-            )
-            for message in messages
-        ]
     except MalformedThread as e:
         return relay_refusal(502, "malformed_thread", str(e), thread_id, caller)
     except Exception as e:  # noqa: BLE001 - fail closed on anything unexpected

@@ -317,6 +317,28 @@ class TestHtmlToText:
         assert html_to_text("<p>open <b>bold <script>never closed") == "open bold"
 
 
+class TestAnOversizedHtmlBody:
+    """r1-1: the standard library's HTML parser is slow on crafted markup on
+    some Python versions, so an HTML body over the limit is not parsed."""
+
+    def test_html_over_the_limit_is_not_parsed_and_says_so(self, monkeypatch):
+        monkeypatch.setattr(thread_relay, "html_to_text", lambda html: pytest.fail("parsed"))
+        html = "<a" * (thread_relay.MAX_HTML_CHARS // 2 + 1)
+
+        assert extract_text({"mimeType": "text/html", "body": {"data": b64(html)}}) == ("", "html_too_large")
+
+    def test_html_at_the_limit_is_parsed(self):
+        html = "<p>kept</p>" + " " * (thread_relay.MAX_HTML_CHARS - len("<p>kept</p>"))
+
+        assert extract_text({"mimeType": "text/html", "body": {"data": b64(html)}}) == ("kept", "html")
+
+    def test_a_plain_part_is_returned_whatever_the_size_of_the_html_beside_it(self):
+        html = {"mimeType": "text/html", "body": {"data": b64("<a" * thread_relay.MAX_HTML_CHARS)}}
+        plain = {"mimeType": "text/plain", "body": {"data": b64("plain")}}
+
+        assert extract_text({"mimeType": "multipart/alternative", "parts": [html, plain]}) == ("plain", "plain")
+
+
 class TestRelayedMessage:
     def test_headers_text_and_whether_it_carries_the_label(self):
         resource = message(

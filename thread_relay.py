@@ -30,6 +30,10 @@ _THREAD_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _BASE64URL_PATTERN = re.compile(r"[A-Za-z0-9_-]*={0,2}")
 
 MAX_PART_DEPTH = 50
+# An HTML body longer than this is not parsed. html.parser takes time
+# quadratic in the input on crafted markup before CPython 3.12.12 / 3.13.6
+# (gh-135462), and the markup is the sender's to choose.
+MAX_HTML_CHARS = 250_000
 
 UNTRUSTED_NOTICE = (
     "UNTRUSTED CONTENT. Every field under `messages` (the headers as well as "
@@ -260,14 +264,18 @@ def extract_text(payload: object) -> tuple[str, str]:
     """(text, source) for a Gmail message payload. source is "plain" for the
     first text/plain part that is not an attachment, "html" for the first
     text/html part with its markup removed when there is no plain part, and
-    "none" (with empty text) when there is neither."""
+    "none" (with empty text) when there is neither. An HTML body longer
+    than MAX_HTML_CHARS is not parsed: the text is empty and the source is
+    "html_too_large"."""
     plain = _find_text(payload, "text/plain", 0)
     if plain is not None:
         return plain, "plain"
     html = _find_text(payload, "text/html", 0)
-    if html is not None:
-        return html_to_text(html), "html"
-    return "", "none"
+    if html is None:
+        return "", "none"
+    if len(html) > MAX_HTML_CHARS:
+        return "", "html_too_large"
+    return html_to_text(html), "html"
 
 
 def _headers(payload: dict) -> dict[str, str]:

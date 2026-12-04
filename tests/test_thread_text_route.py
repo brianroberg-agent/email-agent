@@ -6,6 +6,7 @@ All data is synthetic. The proxy client is a fake; no test reads mail."""
 
 import base64
 import logging
+import threading
 from unittest.mock import AsyncMock, call, patch
 
 import pytest
@@ -221,6 +222,49 @@ class TestALabelledThread:
         assert THREAD in line and f"'{TEST_CALLER}'" in line and "2 messages" in line
         for canary in CANARIES:
             assert canary not in line
+
+
+class TestTheTextIsExtractedOffTheEventLoop:
+    """r1-1: extracting text is CPU work on sender-written input; done on
+    the event loop it would hold up every other request meanwhile."""
+
+    def test_messages_are_built_on_another_thread_than_the_one_that_reads_the_proxy(
+        self, relay_on, gmail, client
+    ):
+        seen = {}
+        real = thread_relay.relayed_message
+
+        async def get_thread(thread_id):
+            seen["loop"] = threading.get_ident()
+            return gmail_thread([LABEL], [])
+
+        def building(message, label_id):
+            seen["build"] = threading.get_ident()
+            return real(message, label_id)
+
+        proxy(gmail).get_thread = get_thread
+        with patch("email_server.relayed_message", side_effect=building):
+            response = client.get(URL)
+
+        assert response.status_code == 200
+        assert seen["build"] != seen["loop"]
+
+    def test_an_oversized_html_message_is_returned_without_text_and_says_so(
+        self, relay_on, gmail, client
+    ):
+        thread = gmail_thread([LABEL], [])
+        thread["messages"][1]["payload"]["parts"][0] = {
+            "mimeType": "text/html",
+            "body": {"data": b64("<a" * thread_relay.MAX_HTML_CHARS)},
+        }
+        proxy(gmail).get_thread.return_value = thread
+
+        messages = client.get(URL).json()["untrusted_content"]["messages"]
+
+        assert [(m["text"], m["text_source"]) for m in messages] == [
+            ("CANARY-TEXT-ONE", "plain"),
+            ("", "html_too_large"),
+        ]
 
 
 class TestAnUnlabelledThread:
