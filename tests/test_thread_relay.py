@@ -457,6 +457,16 @@ def test_the_notice_says_the_content_is_untrusted_data_not_instructions():
     assert "not instructions" in notice
 
 
+def test_the_notice_names_the_fields_the_senders_did_not_write():
+    """r3-13: the notice and the message model say the same thing about
+    which fields are the service's own."""
+    notice = thread_relay.UNTRUSTED_NOTICE
+
+    assert "Every field" not in notice
+    for name in ("id", "text_source", "has_attachments", "carries_label"):
+        assert f"`{name}`" in notice
+
+
 class TestASecondHandAppliedLabel:
     """The setting loader and the label check are not tied to the relay
     label: another hand-applied label with its own meaning uses the same
