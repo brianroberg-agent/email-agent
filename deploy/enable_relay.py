@@ -232,7 +232,16 @@ def dry_run_state(output: str, project: str, service: str) -> str | None:
     return next((state for state in states if state != "Running"), "Running")
 
 
-_STARTUP_LINE = re.compile(r"(?:^|\s)relay: (?:on|off)\b")
+# The service's own lines, from the start of the line. The auth log line
+# repeats the request path, so text anywhere else in a line can be a
+# caller's.
+_STARTUP_LINE = re.compile(r"email-agent: (?:INFO|ERROR) relay: (?:on|off)\b")
+_SERVING_LINE = re.compile(r"INFO:\s+Uvicorn running on ")
+_REFUSING_LINE = re.compile(r"email-agent: ERROR refusing to start\b")
+
+
+def refusing_to_start(logs: str) -> bool:
+    return any(_REFUSING_LINE.match(line) for line in logs.splitlines())
 
 
 def startup_line(logs: str) -> str | None:
@@ -240,10 +249,10 @@ def startup_line(logs: str) -> str | None:
     relay is on, when the server came up after it ("Uvicorn running on");
     None otherwise. Request lines also begin "relay:" and are not it."""
     lines = logs.splitlines()
-    starts = [i for i, line in enumerate(lines) if _STARTUP_LINE.search(line)]
+    starts = [i for i, line in enumerate(lines) if _STARTUP_LINE.match(line)]
     if not starts:
         return None
-    if not any("Uvicorn running on" in line for line in lines[starts[-1] + 1 :]):
+    if not any(_SERVING_LINE.match(line) for line in lines[starts[-1] + 1 :]):
         return None
     return lines[starts[-1]]
 
@@ -252,8 +261,8 @@ def relay_is_on(logs: str, label_id: str) -> bool:
     """True when the service's newest start-up line says the relay is on for
     exactly this label id and the server came up after it."""
     line = startup_line(logs)
-    return line is not None and re.search(
-        rf"relay: on: .*label id {re.escape(label_id)}(?![A-Za-z0-9_-])", line
+    return line is not None and re.match(
+        rf"email-agent: INFO relay: on: .*label id {re.escape(label_id)}(?![A-Za-z0-9_-])", line
     ) is not None
 
 
@@ -594,7 +603,7 @@ class Rollout:
         waited = 0
         while True:
             logs = self.compose("logs", "--no-log-prefix", service)[1]
-            if "refusing to start" in logs:
+            if refusing_to_start(logs):
                 out(f"STOPPED: '{service}' is refusing to start (see its log). The edits are still in the files.")
                 break
             if relay_is_on(logs, label):

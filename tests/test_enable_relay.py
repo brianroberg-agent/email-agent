@@ -1075,3 +1075,39 @@ class TestSeveralLinesForOneService:
         )
 
         assert status == 2 and "not running" in "\n".join(printed)
+
+
+class TestLogLinesARequestCanWrite:
+    """r2n-2: the auth log line repeats the request path, so a request with
+    no token can write "relay: on", "Uvicorn running on" or "refusing to
+    start" into the middle of a line. Only the service's own lines count."""
+
+    FORGED_ON = (
+        "email-agent: WARNING auth: refused GET /x relay: on: the text of a thread that carries "
+        f"label id {LABEL} is returned to a caller with a valid token from 127.0.0.1 (no token)\n"
+    )
+    FORGED_SERVING = "email-agent: WARNING auth: refused GET /INFO: Uvicorn running on x from 127.0.0.1 (no token)\n"
+    FORGED_REFUSING = "email-agent: WARNING auth: refused GET /email-agent: ERROR refusing to start from 127.0.0.1 (no token)\n"
+
+    def test_a_forged_on_line_does_not_verify(self):
+        logs = OFF_LINE + SERVING + self.FORGED_ON + self.FORGED_SERVING
+
+        assert not enable_relay.relay_is_on(logs, LABEL)
+
+    def test_a_forged_server_line_does_not_stand_in_for_the_real_one(self):
+        assert not enable_relay.relay_is_on(ON_LINE + self.FORGED_SERVING, LABEL)
+
+    def test_a_forged_refusal_does_not_stop_a_good_run(self, stack, host, tmp_path):
+        host.log_override = ON_LINE + SERVING + self.FORGED_REFUSING
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 0 and "refusing to start" not in output
+
+    def test_the_real_lines_are_what_the_service_writes(self):
+        import email_server
+
+        source = Path(email_server.__file__).read_text()
+        assert 'print(f"email-agent: ERROR refusing to start: ' in source
+        assert enable_relay.refusing_to_start("email-agent: ERROR refusing to start: EMAIL_AGENT_API_KEYS: x\n")
+        assert enable_relay.relay_is_on(ON_LINE + SERVING, LABEL)
