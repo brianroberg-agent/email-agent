@@ -317,6 +317,7 @@ class Rollout:
         self.problems: list[str] = []
         self.warnings: list[str] = []
         self.pulled = False
+        self.backup: Path | None = None
 
     def compose(self, *rest):
         return self.run(["docker", "compose", *rest], cwd=self.stack, env={"COMPOSE_BAKE": "false", "COMPOSE_PROGRESS": "plain"})
@@ -505,8 +506,19 @@ class Rollout:
         write_exact(self.compose_file, self.compose_text)
 
     def put_back(self, why: str) -> int:
-        self.restore()
         self.out(f"STOPPED: {why}")
+        try:
+            self.restore()
+        except BaseException as error:
+            self.out(
+                f"The two files could not be put back ({type(error).__name__}) and may still be "
+                f"edited, or cut short. The originals are in {self.backup or '(no backup: no file was edited)'}."
+            )
+            for line in self.undo_lines():
+                self.out(line)
+            if isinstance(error, Exception):
+                return 3
+            raise
         self.out("Both files were put back as they were. No container was rebuilt.")
         if self.pulled:
             self.out(f"The checkout {self.checkout} was pulled before this; the pull is not undone.")
@@ -548,7 +560,7 @@ class Rollout:
         edited = (self.new_env_text, self.new_compose_text) != (self.env_text, self.compose_text)
         if edited:
             stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
-            backup = Path(args.backup_dir) / stamp
+            backup = self.backup = Path(args.backup_dir) / stamp
             backup.mkdir(parents=True, mode=0o700)
             backup.chmod(0o700)
             for original in (self.compose_file, self.env_file):

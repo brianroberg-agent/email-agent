@@ -1111,3 +1111,39 @@ class TestLogLinesARequestCanWrite:
         assert 'print(f"email-agent: ERROR refusing to start: ' in source
         assert enable_relay.refusing_to_start("email-agent: ERROR refusing to start: EMAIL_AGENT_API_KEYS: x\n")
         assert enable_relay.relay_is_on(ON_LINE + SERVING, LABEL)
+
+
+class TestWhenPuttingBackFails:
+    """r2n-3: the stop is announced before the files are written back, and a
+    failure to write them back says where the originals are."""
+
+    @pytest.mark.parametrize("failure", [KeyboardInterrupt(), OSError(28, "No space left on device")])
+    def test_it_says_the_files_may_still_be_edited_and_names_the_backup(
+        self, failure, stack, host, tmp_path, monkeypatch
+    ):
+        host.pull_fails = True
+        real, writes = enable_relay.write_exact, []
+
+        def write(path, text):
+            writes.append(path)
+            if len(writes) == 3:  # the first write of the put-back
+                raise failure
+            real(path, text)
+
+        monkeypatch.setattr(enable_relay, "write_exact", write)
+        printed = []
+        try:
+            status = enable_relay.main(
+                ["--stack-dir", str(stack), "--label-id", LABEL, "--expect-commit", COMMIT,
+                 "--backup-dir", str(tmp_path / "backups")],
+                run=host, ask=lambda prompt: "yes", out=printed.append, sleep=lambda s: None, environ={},
+            )
+        except KeyboardInterrupt:
+            status = "interrupt"
+        output = "\n".join(printed)
+
+        assert status == ("interrupt" if isinstance(failure, KeyboardInterrupt) else 3)
+        assert "STOPPED" in output
+        after_stop = output.split("STOPPED", 1)[1]
+        assert "could not be put back" in after_stop and str(tmp_path / "backups") in after_stop
+        assert "UNDO" in after_stop
