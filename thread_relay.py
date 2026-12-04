@@ -176,7 +176,8 @@ def outside_spam_and_trash(messages: list[dict]) -> list[dict]:
     """The messages that are in neither Spam nor Trash. A message Gmail
     filed as spam is one the owner has probably not seen, and one in Trash
     is one the owner threw away: neither grants the thread, and neither is
-    returned."""
+    returned. A message taken out of Trash again (POST /untrash, behind the
+    proxy's approval prompt) counts again."""
     return [m for m in messages if _SPAM_AND_TRASH.isdisjoint(_label_ids(m))]
 
 
