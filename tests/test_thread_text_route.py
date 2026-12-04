@@ -443,16 +443,16 @@ class TestARefusalCarriesNothingFromTheThread:
     def test_every_malformed_thread_message_is_a_fixed_string(self):
         """The 502 repeats MalformedThread's text, so no raise site may build
         that text from the resource."""
-        tree = ast.parse(inspect.getsource(thread_relay))
         raises = [
             node
-            for node in ast.walk(tree)
+            for module in (thread_relay, email_server)
+            for node in ast.walk(ast.parse(inspect.getsource(module)))
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
             and node.func.id == "MalformedThread"
         ]
 
-        assert len(raises) >= 15
+        assert len(raises) >= 16
         for node in raises:
             (argument,) = node.args
             assert isinstance(argument, ast.Constant) and isinstance(argument.value, str)

@@ -4,6 +4,7 @@ touches a real Docker daemon, a real stack or a real mailbox; every value is
 synthetic."""
 
 import importlib.util
+import io
 import json
 import os
 import re
@@ -808,7 +809,7 @@ class TestAnInterruptionAfterTheYes:
         assert files(stack) == before
         assert "STOPPED" in output and "put back" in output
 
-    def test_a_resolved_configuration_that_is_not_an_object_puts_the_files_back(self, stack, host, tmp_path):
+    def test_a_resolved_configuration_that_is_not_an_object_is_a_stop_that_puts_the_files_back(self, stack, host, tmp_path):
         before = files(stack)
         resolved = host.resolved
         host.resolved = lambda: resolved() if files(stack) == before else ["not", "an", "object"]
@@ -1220,3 +1221,22 @@ class TestAProxyUrlThatDoesNotParse:
         assert status == 0
         assert "PROXY_URL could not be read" in output
         assert "SECRETCANARY" not in output and "900123" not in output
+
+
+class TestTheTerminalCheckAsItRunsInProduction:
+    """r2n-10: the other tests pass stdin_is_terminal or their own ask, so
+    none of them runs the check main() makes by default."""
+
+    def test_piped_input_with_the_default_question_is_not_accepted(self, stack, host, tmp_path, monkeypatch):
+        before = files(stack)
+        monkeypatch.setattr("sys.stdin", io.StringIO("yes\n"))
+        printed = []
+
+        status = enable_relay.main(
+            ["--stack-dir", str(stack), "--label-id", LABEL, "--expect-commit", COMMIT,
+             "--backup-dir", str(tmp_path / "backups")],
+            run=host, out=printed.append, sleep=lambda s: None, environ={},
+        )
+
+        assert status == 1 and "terminal" in "\n".join(printed)
+        assert files(stack) == before and host.changing_calls() == []
