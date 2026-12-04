@@ -22,7 +22,8 @@ verify the proxy's refusal itself before running this.
 
 Standard library only. Exit status: 0 done (or a clean dry run), 1 not
 confirmed, 2 refused with nothing changed, 3 stopped after the yes (the
-output says what was changed or put back).
+output says what was changed or put back). An interrupt (Ctrl-C) after the
+yes prints the same and is then re-raised.
 """
 
 import argparse
@@ -455,8 +456,7 @@ class Rollout:
         return 3
 
     def apply(self) -> int:
-        args, out = self.args, self.out
-        service, label = args.service, args.label_id
+        out, service = self.out, self.args.service
         try:
             current = (
                 read_exact(self.env_file) if self.env_file.exists() else "",
@@ -467,6 +467,27 @@ class Rollout:
         if current != (self.env_text, self.compose_text) or self.env_file.exists() != self.env_existed:
             out("STOPPED: a file changed since the plan was made. Nothing was changed; run it again.")
             return 3
+        self.rebuild_started = False
+        try:
+            return self.apply_edits()
+        except BaseException as error:
+            # Nothing after the yes may leave the files edited without
+            # saying so: an interrupt, a command that cannot be run, an
+            # answer in a shape this script did not expect.
+            what = type(error).__name__
+            if self.rebuild_started:
+                out(f"STOPPED: interrupted ({what}) after the rebuild of '{service}' started. The edits are still in the files.")
+                for line in self.undo_lines():
+                    out(line)
+            else:
+                self.put_back(f"interrupted ({what}) before the rebuild")
+            if isinstance(error, Exception):
+                return 3
+            raise
+
+    def apply_edits(self) -> int:
+        args, out = self.args, self.out
+        service, label = args.service, args.label_id
         edited = (self.new_env_text, self.new_compose_text) != (self.env_text, self.compose_text)
         if edited:
             stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
@@ -513,6 +534,7 @@ class Rollout:
         if status != 0 or problems:
             return self.put_back("; ".join(problems) or "Compose's dry run failed")
 
+        self.rebuild_started = True
         status, output = self.compose("up", "-d", "--build", "--no-deps", service)
         out(output.strip())
         if status != 0:

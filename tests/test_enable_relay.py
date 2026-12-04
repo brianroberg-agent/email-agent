@@ -89,6 +89,7 @@ class FakeHost:
         self.log_override: str | None = None
         self.no_build_context = False
         self.silent_dry_run: set[str] = set()
+        self.explode: tuple[str, BaseException] | None = None
         self.envs: list[dict] = []
         self.started = self.resolved()
 
@@ -135,6 +136,8 @@ class FakeHost:
     # -- the runner the script is given ----------------------------------
     def __call__(self, argv, cwd=None, env=None):
         self.calls.append(list(argv))
+        if self.explode and self.explode[0] in argv:
+            raise self.explode[1]
         if argv[:2] == ["docker", "compose"]:
             assert Path(cwd) == self.stack
             assert (env or {}).get("COMPOSE_BAKE") == "false"
@@ -760,3 +763,64 @@ class TestTheFilesAreHandledByteForByte:
 
         assert status == 3
         assert (stack / ".env").read_bytes() == odd
+
+
+class TestAnInterruptionAfterTheYes:
+    """r3-2: nothing that happens after the files are edited may leave them
+    edited without saying so."""
+
+    def interrupted(self, stack, host, tmp_path):
+        printed = []
+        try:
+            status = enable_relay.main(
+                ["--stack-dir", str(stack), "--label-id", LABEL, "--expect-commit", COMMIT,
+                 "--backup-dir", str(tmp_path / "backups")],
+                run=host, ask=lambda prompt: "yes", out=printed.append, sleep=lambda s: None, environ={},
+            )
+        except KeyboardInterrupt:
+            status = "interrupt"
+        return status, "\n".join(printed)
+
+    def test_ctrl_c_during_the_pull_puts_the_files_back_and_stays_an_interrupt(self, stack, host, tmp_path):
+        before = files(stack)
+        host.explode = ("pull", KeyboardInterrupt())
+
+        status, output = self.interrupted(stack, host, tmp_path)
+
+        assert status == "interrupt"
+        assert files(stack) == before
+        assert "STOPPED" in output and "put back" in output and "KeyboardInterrupt" in output
+
+    def test_a_command_that_cannot_be_run_puts_the_files_back(self, stack, host, tmp_path):
+        before = files(stack)
+        host.explode = ("pull", OSError("git: not found"))
+
+        status, output = self.interrupted(stack, host, tmp_path)
+
+        assert status == 3
+        assert files(stack) == before
+        assert "STOPPED" in output and "put back" in output
+
+    def test_a_resolved_configuration_that_is_not_an_object_puts_the_files_back(self, stack, host, tmp_path):
+        before = files(stack)
+        resolved = host.resolved
+        host.resolved = lambda: resolved() if files(stack) == before else ["not", "an", "object"]
+
+        status, output = self.interrupted(stack, host, tmp_path)
+
+        assert status == 3
+        assert files(stack) == before
+        assert "put back" in output
+
+    @pytest.mark.parametrize("during", ["--build", "logs"])
+    def test_ctrl_c_once_the_rebuild_has_started_leaves_the_edits_and_prints_the_undo(
+        self, during, stack, host, tmp_path
+    ):
+        before = files(stack)
+        host.explode = (during, KeyboardInterrupt())
+
+        status, output = self.interrupted(stack, host, tmp_path)
+
+        assert status == "interrupt"
+        assert files(stack) != before
+        assert "STOPPED" in output and "still in the files" in output and "UNDO" in output.split("STOPPED")[-1]
