@@ -683,6 +683,14 @@ By default this service does not return the text of received mail: a caller gets
 
 **Do not set it before the proxy protects the label.** This service's own `POST /apply-label` and `POST /bulk-actions` will add any existing label a caller names, this one included. What makes the label the owner's alone to grant is the proxy refusing to add it ([api-proxy issue #27](https://github.com/brianroberg/api-proxy/issues/27)). With the setting on and the proxy not yet refusing, any caller could label a thread and then read it.
 
+**Switching it on in a Docker Compose deployment.** `deploy/enable_relay.py` does it in one step, with a dry run first:
+
+```bash
+deploy/enable_relay.py --stack-dir <compose project dir> --label-id Label_... --expect-commit <commit> --dry-run
+```
+
+The dry run prints the layout it found, the two lines it would add (`EMAIL_AGENT_RELAY_LABEL_ID=...` in `.env`, and the pass-through entry in the service's `environment:`), Compose's own dry run and the undo, and changes nothing. Without `--dry-run` it prints the same plan, asks for one typed `yes`, edits the two files (after backing them up), checks that the resolved configuration changed for this service only, pulls the checkout if it lacks `<commit>`, rebuilds this one service with `docker compose up -d --build --no-deps`, and waits for the start-up line that says the relay is on for that label. It refuses if the proxy service's configuration does not list the label id in its protected-label setting (`--proxy-setting`, default `PROTECTED_LABEL_IDS`) or if the running proxy container does not match that configuration. That shows the protection is configured; it does not show that the proxy refuses the label, which has to be verified on the proxy itself. The script has been run only against the fake host in `tests/test_enable_relay.py`; its first dry run on a real stack is the first look at that stack's files and Compose's wording there. To undo: set `EMAIL_AGENT_RELAY_LABEL_ID=` in `.env` and run `docker compose up -d --no-deps email-agent`.
+
 **The check.**
 
 - The service fetches the thread from Gmail (through the proxy) for each request and looks at the labels Gmail reports. It takes only the thread id from the caller.

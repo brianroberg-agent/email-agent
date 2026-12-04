@@ -1,0 +1,629 @@
+"""deploy/enable_relay.py, the rollout script, driven against a fake
+`docker compose` and `git` over a real temporary directory. Nothing here
+touches a real Docker daemon, a real stack or a real mailbox; every value is
+synthetic."""
+
+import importlib.util
+import json
+import re
+import stat
+from pathlib import Path
+
+import pytest
+
+import thread_relay
+
+_SPEC = importlib.util.spec_from_file_location(
+    "enable_relay", Path(__file__).parent.parent / "deploy" / "enable_relay.py"
+)
+enable_relay = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(enable_relay)
+
+LABEL = "Label_900001"
+NAME = "EMAIL_AGENT_RELAY_LABEL_ID"
+COMMIT = "abc1234"
+SECRETS = ["aproxy_SECRETCANARY0000000000000000000", "synthetic-secret-token-00000000000000001"]
+
+LIST_COMPOSE = """\
+services:
+  api-proxy:
+    build: ../api-proxy
+    environment:
+      - PROTECTED_LABEL_IDS=${PROTECTED_LABEL_IDS}
+  email-agent:
+    build: ../email-agent
+    ports:
+      - "127.0.0.1:8081:8081"
+    environment:
+      - PROXY_API_KEY=${PROXY_API_KEY}
+      - EMAIL_AGENT_API_KEYS=${EMAIL_AGENT_API_KEYS}
+      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}
+    restart: unless-stopped
+  calendar-agent:
+    build: ../calendar-agent
+    environment:
+      - PROXY_API_KEY=${PROXY_API_KEY}
+"""
+
+MAP_COMPOSE = """\
+services:
+  api-proxy:
+    build: ../api-proxy
+    environment:
+      PROTECTED_LABEL_IDS: ${PROTECTED_LABEL_IDS}
+  email-agent:
+    build: ../email-agent
+    environment:
+      PROXY_API_KEY: ${PROXY_API_KEY}
+      EMAIL_AGENT_AUTH: ${EMAIL_AGENT_AUTH}
+"""
+
+ENV = f"""\
+PROXY_API_KEY={SECRETS[0]}
+EMAIL_AGENT_API_KEYS=assistant:{SECRETS[1]}
+EMAIL_AGENT_AUTH=optional
+PROTECTED_LABEL_IDS={LABEL}
+"""
+
+CHANGING = ("up", "pull", "build", "restart", "down", "rm", "stop", "start", "kill", "exec")
+
+
+class FakeHost:
+    """A stand-in for `docker compose` and `git` on the deployment host.
+
+    It resolves the compose file and .env in the stack directory the way
+    Compose does for the shapes used here (`${NAME}` from .env, list or map
+    `environment:`), remembers what each container was started with, and
+    answers the dry run in Compose v5 wording."""
+
+    def __init__(self, stack: Path, checkout: Path):
+        self.stack, self.checkout = stack, checkout
+        self.calls: list[list[str]] = []
+        self.head_contains_commit = False
+        self.pull_brings_commit = True
+        self.pull_fails = False
+        self.branch = "main"
+        self.dirty = False
+        self.extra_dry_run_lines: list[str] = []
+        self.leak_to: str | None = None
+        self.log_override: str | None = None
+        self.no_build_context = False
+        self.started = self.resolved()
+
+    # -- what Compose would resolve -------------------------------------
+    def resolved(self) -> dict:
+        env = dict(
+            line.split("=", 1)
+            for line in (self.stack / ".env").read_text().splitlines()
+            if "=" in line and not line.startswith("#")
+        )
+        services: dict = {}
+        current, in_env = None, False
+        for line in (self.stack / "docker-compose.yml").read_text().splitlines():
+            if re.fullmatch(r"  [\w-]+:", line):
+                current = line.strip()[:-1]
+                services[current] = {"environment": {}, "build": {"context": str(self.checkout if current == "email-agent" else self.stack.parent / current)}}
+                in_env = False
+            elif current and re.fullmatch(r"    \w+:.*", line):
+                in_env = line.strip() == "environment:"
+            elif current and in_env and line.startswith("      "):
+                entry = line.strip().removeprefix("- ")
+                key, _, value = entry.partition("=") if "=" in entry.split(":")[0] else entry.partition(":")
+                value = re.sub(r"\$\{(\w+)\}", lambda m: env.get(m.group(1), ""), value.strip())
+                services[current]["environment"][key.strip()] = value
+        if self.leak_to and NAME in env:
+            services[self.leak_to]["environment"][NAME] = env[NAME]
+        if self.no_build_context:
+            del services["email-agent"]["build"]
+        return {"name": "stack", "services": services}
+
+    def logs(self, service: str) -> str:
+        if self.log_override is not None:
+            return self.log_override
+        env = self.started["services"][service]["environment"]
+        settings = thread_relay.load_relay_settings(env)
+        relay = thread_relay.startup_message(settings)[1]
+        mode = env.get("EMAIL_AGENT_AUTH", "required")
+        return (
+            f"email-agent: WARNING auth: EMAIL_AGENT_AUTH={mode}: requests without a token are served\n"
+            f"email-agent: INFO {relay}\n"
+            "INFO:     Uvicorn running on http://0.0.0.0:8081\n"
+        )
+
+    # -- the runner the script is given ----------------------------------
+    def __call__(self, argv, cwd=None, env=None):
+        self.calls.append(list(argv))
+        if argv[:2] == ["docker", "compose"]:
+            assert Path(cwd) == self.stack
+            assert (env or {}).get("COMPOSE_BAKE") == "false"
+            rest = argv[2:]
+            if rest == ["version"]:
+                return 0, "Docker Compose version v5.5.1\n"
+            if rest == ["config", "--format", "json"]:
+                return 0, json.dumps(self.resolved())
+            if rest[0] == "up" and "--dry-run" in rest:
+                assert "--build" not in rest
+                service = rest[-1]
+                now = self.resolved()["services"][service]
+                state = "Running" if now == self.started["services"][service] else "Recreate"
+                lines = [f" Container stack-{service}-1 {state}"] + self.extra_dry_run_lines
+                return 0, "\n".join(lines) + "\n"
+            if rest[0] == "up":
+                service = rest[-1]
+                self.started["services"][service] = self.resolved()["services"][service]
+                return 0, f" Container stack-{service}-1 Started\n"
+            if rest[0] == "logs":
+                return 0, self.logs(rest[-1])
+        if argv[:3] == ["git", "-C", str(self.checkout)]:
+            rest = argv[3:]
+            if rest == ["rev-parse", "--short", "HEAD"]:
+                return 0, "def5678\n" if not self.head_contains_commit else f"{COMMIT}\n"
+            if rest == ["branch", "--show-current"]:
+                return 0, f"{self.branch}\n"
+            if rest == ["status", "--porcelain"]:
+                return 0, " M email_server.py\n" if self.dirty else ""
+            if rest[:2] == ["merge-base", "--is-ancestor"]:
+                return (0 if self.head_contains_commit else 1), ""
+            if rest == ["pull", "--ff-only"]:
+                if self.pull_fails:
+                    return 1, "fatal: Not possible to fast-forward, aborting.\n"
+                self.head_contains_commit = self.pull_brings_commit
+                return 0, "Updating def5678..abc1234\n"
+        raise AssertionError(f"the script ran a command the fake does not know: {argv}")
+
+    def changing_calls(self) -> list[list[str]]:
+        changing = []
+        for argv in self.calls:
+            words = argv[2:] if argv[0] == "docker" else argv[3:]
+            if words[0] in CHANGING and "--dry-run" not in words:
+                changing.append(argv)
+        return changing
+
+
+@pytest.fixture
+def stack(tmp_path):
+    directory = tmp_path / "stack"
+    directory.mkdir()
+    (directory / "docker-compose.yml").write_text(LIST_COMPOSE)
+    (directory / ".env").write_text(ENV)
+    (tmp_path / "email-agent").mkdir()
+    return directory
+
+
+@pytest.fixture
+def host(stack, tmp_path):
+    return FakeHost(stack, tmp_path / "email-agent")
+
+
+def run_script(stack, host, tmp_path, *extra, answer="yes", label=LABEL):
+    printed: list[str] = []
+    asked: list[str] = []
+
+    def ask(prompt):
+        asked.append(prompt)
+        return answer
+
+    status = enable_relay.main(
+        ["--stack-dir", str(stack), "--label-id", label, "--expect-commit", COMMIT,
+         "--backup-dir", str(tmp_path / "backups"), *extra],
+        run=host,
+        ask=ask,
+        out=printed.append,
+        sleep=lambda seconds: None,
+        environ={},
+    )
+    return status, "\n".join(printed), asked
+
+
+def files(stack):
+    return (stack / "docker-compose.yml").read_text(), (stack / ".env").read_text()
+
+
+class TestDryRun:
+    def test_it_changes_nothing_and_prints_the_plan_and_the_undo(self, stack, host, tmp_path):
+        before = files(stack)
+
+        status, output, asked = run_script(stack, host, tmp_path, "--dry-run")
+
+        assert status == 0
+        assert files(stack) == before
+        assert host.changing_calls() == []
+        assert asked == []
+        assert not (tmp_path / "backups").exists()
+        assert f"+ {NAME}={LABEL}" in output
+        assert f"+       - {NAME}=${{{NAME}}}" in output
+        assert "docker compose up -d --build --no-deps email-agent" in output
+        assert "UNDO" in output
+        assert "DRY RUN: nothing was changed" in output
+
+    def test_it_shows_composes_own_dry_run_and_the_version(self, stack, host, tmp_path):
+        _, output, _ = run_script(stack, host, tmp_path, "--dry-run")
+
+        assert "Docker Compose version v5.5.1" in output
+        assert "Container stack-email-agent-1 Running" in output
+
+    def test_it_prints_no_value_from_the_env_file(self, stack, host, tmp_path):
+        _, output, _ = run_script(stack, host, tmp_path, "--dry-run")
+
+        for secret in SECRETS:
+            assert secret not in output
+
+    def test_it_says_which_auth_mode_the_service_runs_in(self, stack, host, tmp_path):
+        _, output, _ = run_script(stack, host, tmp_path, "--dry-run")
+
+        assert "EMAIL_AGENT_AUTH is 'optional'" in output
+
+    def test_auth_off_is_a_warning_because_the_route_would_refuse_everyone(self, stack, host, tmp_path):
+        (stack / ".env").write_text(ENV.replace("EMAIL_AGENT_AUTH=optional", "EMAIL_AGENT_AUTH=off"))
+        host.started = host.resolved()
+
+        status, output, _ = run_script(stack, host, tmp_path, "--dry-run")
+
+        assert status == 0
+        assert "WARNING" in output and "off" in output
+
+
+class TestRefusals:
+    """Each of these is found by the dry run, exits 2 and changes nothing."""
+
+    def refused(self, stack, host, tmp_path, *extra, label=LABEL):
+        before = files(stack) if (stack / "docker-compose.yml").exists() else None
+        dry_status, dry_output, _ = run_script(stack, host, tmp_path, "--dry-run", *extra, label=label)
+        host.calls.clear()
+        status, output, asked = run_script(stack, host, tmp_path, *extra, label=label)
+
+        assert dry_status == 2 and status == 2
+        assert asked == [], "a refused plan must not ask for a yes"
+        assert host.changing_calls() == []
+        if before is not None:
+            assert files(stack) == before
+        assert "PROBLEM" in dry_output
+        return output
+
+    @pytest.mark.parametrize("label", ["INBOX", "assistant/relay-ok", "Label_", "label_900001", "Label_9 1"])
+    def test_a_label_id_that_is_not_a_user_label_id(self, label, stack, host, tmp_path):
+        assert "not a Gmail user label id" in self.refused(stack, host, tmp_path, label=label)
+
+    def test_no_compose_file(self, stack, host, tmp_path):
+        (stack / "docker-compose.yml").unlink()
+
+        assert "compose file" in self.refused(stack, host, tmp_path)
+
+    def test_two_compose_files(self, stack, host, tmp_path):
+        (stack / "compose.yaml").write_text(LIST_COMPOSE)
+
+        assert "compose file" in self.refused(stack, host, tmp_path)
+
+    def test_an_override_file(self, stack, host, tmp_path):
+        (stack / "docker-compose.override.yml").write_text("services: {}\n")
+
+        assert "override" in self.refused(stack, host, tmp_path)
+
+    def test_the_service_is_not_in_the_stack(self, stack, host, tmp_path):
+        assert "no service" in self.refused(stack, host, tmp_path, "--service", "mail-agent")
+
+    def test_the_service_has_no_environment_key(self, stack, host, tmp_path):
+        text = LIST_COMPOSE.replace(
+            "    environment:\n      - PROXY_API_KEY=${PROXY_API_KEY}\n      - EMAIL_AGENT_API_KEYS=${EMAIL_AGENT_API_KEYS}\n      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}\n",
+            "    env_file: .env\n",
+        )
+        assert text != LIST_COMPOSE
+        (stack / "docker-compose.yml").write_text(text)
+        host.started = host.resolved()
+
+        assert "environment:" in self.refused(stack, host, tmp_path)
+
+    def test_a_flow_style_environment(self, stack, host, tmp_path):
+        text = LIST_COMPOSE.replace(
+            "    environment:\n      - PROXY_API_KEY=${PROXY_API_KEY}\n      - EMAIL_AGENT_API_KEYS",
+            "    environment: [\"PROXY_API_KEY=${PROXY_API_KEY}\"]\n    labels:\n      - EMAIL_AGENT_API_KEYS",
+        )
+        assert text != LIST_COMPOSE
+        (stack / "docker-compose.yml").write_text(text)
+
+        assert "environment:" in self.refused(stack, host, tmp_path)
+
+    def test_the_setting_is_already_there_with_another_value(self, stack, host, tmp_path):
+        (stack / ".env").write_text(ENV + f"{NAME}=Label_900002\n")
+
+        assert "already" in self.refused(stack, host, tmp_path)
+
+    def test_the_proxy_does_not_protect_this_label(self, stack, host, tmp_path):
+        (stack / ".env").write_text(ENV.replace(f"PROTECTED_LABEL_IDS={LABEL}", "PROTECTED_LABEL_IDS=Label_900002"))
+        host.started = host.resolved()
+
+        output = self.refused(stack, host, tmp_path)
+
+        assert "api-proxy" in output and "PROTECTED_LABEL_IDS" in output
+
+    def test_the_proxy_protection_is_configured_but_not_what_is_running(self, stack, host, tmp_path):
+        host.started["services"]["api-proxy"]["environment"]["PROTECTED_LABEL_IDS"] = ""
+
+        assert "not running" in self.refused(stack, host, tmp_path)
+
+    def test_composes_dry_run_names_another_container(self, stack, host, tmp_path):
+        host.extra_dry_run_lines = [" Container stack-claude-code-1 Recreate"]
+
+        assert "claude-code" in self.refused(stack, host, tmp_path)
+
+    def test_composes_dry_run_prints_a_line_the_script_does_not_recognise(self, stack, host, tmp_path):
+        host.extra_dry_run_lines = ["#8 naming to docker.io/library/stack-email-agent"]
+
+        assert "does not recognise" in self.refused(stack, host, tmp_path)
+
+    def test_the_service_is_not_built_from_a_checkout(self, stack, host, tmp_path):
+        host.no_build_context = True
+
+        assert "build" in self.refused(stack, host, tmp_path)
+
+    def test_the_checkout_lacks_the_commit_and_is_on_no_branch(self, stack, host, tmp_path):
+        host.branch = ""
+
+        assert "detached" in self.refused(stack, host, tmp_path)
+
+    def test_compose_file_named_in_the_environment(self, stack, host, tmp_path):
+        printed = []
+        status = enable_relay.main(
+            ["--stack-dir", str(stack), "--label-id", LABEL, "--expect-commit", COMMIT, "--dry-run"],
+            run=host, ask=lambda prompt: "yes", out=printed.append, sleep=lambda s: None,
+            environ={"COMPOSE_FILE": "other.yml"},
+        )
+
+        assert status == 2
+        assert "COMPOSE_FILE" in "\n".join(printed)
+
+
+class TestApply:
+    def test_it_edits_both_files_pulls_rebuilds_only_the_service_and_verifies(self, stack, host, tmp_path):
+        status, output, asked = run_script(stack, host, tmp_path)
+
+        compose, env = files(stack)
+        assert status == 0
+        assert asked == ["Type yes to apply this plan: "]
+        assert env == ENV + f"{NAME}={LABEL}\n"
+        assert compose == LIST_COMPOSE.replace(
+            "      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}\n",
+            "      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}\n" f"      - {NAME}=${{{NAME}}}\n",
+        )
+        assert host.changing_calls() == [
+            ["git", "-C", str(host.checkout), "pull", "--ff-only"],
+            ["docker", "compose", "up", "-d", "--build", "--no-deps", "email-agent"],
+        ]
+        assert host.started["services"]["email-agent"]["environment"][NAME] == LABEL
+        assert "relay: on" in output and "DONE" in output
+
+    def test_a_map_style_environment_gets_a_map_entry(self, stack, host, tmp_path):
+        (stack / "docker-compose.yml").write_text(MAP_COMPOSE)
+        host.started = host.resolved()
+
+        status, _, _ = run_script(stack, host, tmp_path)
+
+        assert status == 0
+        assert files(stack)[0] == MAP_COMPOSE + f"      {NAME}: ${{{NAME}}}\n"
+
+    def test_only_the_named_service_changes_in_the_resolved_config(self, stack, host, tmp_path):
+        before = host.resolved()
+
+        run_script(stack, host, tmp_path)
+
+        after = host.resolved()
+        assert after["services"]["email-agent"]["environment"].pop(NAME) == LABEL
+        assert after == before
+
+    def test_anything_but_yes_changes_nothing(self, stack, host, tmp_path):
+        before = files(stack)
+
+        status, _, asked = run_script(stack, host, tmp_path, answer="y")
+
+        assert status == 1
+        assert len(asked) == 1
+        assert files(stack) == before
+        assert host.changing_calls() == []
+
+    def test_no_pull_when_the_checkout_already_has_the_commit(self, stack, host, tmp_path):
+        host.head_contains_commit = True
+
+        status, _, _ = run_script(stack, host, tmp_path)
+
+        assert status == 0
+        assert host.changing_calls() == [
+            ["docker", "compose", "up", "-d", "--build", "--no-deps", "email-agent"]
+        ]
+
+    def test_the_originals_are_backed_up_where_only_the_owner_can_read_them(self, stack, host, tmp_path):
+        run_script(stack, host, tmp_path)
+
+        (backup,) = (tmp_path / "backups").iterdir()
+        assert stat.S_IMODE(backup.stat().st_mode) == 0o700
+        assert (backup / "docker-compose.yml").read_text() == LIST_COMPOSE
+        assert (backup / ".env").read_text() == ENV
+        assert stat.S_IMODE((backup / ".env").stat().st_mode) == 0o600
+
+    def test_it_prints_no_value_from_the_env_file(self, stack, host, tmp_path):
+        _, output, _ = run_script(stack, host, tmp_path)
+
+        for secret in SECRETS:
+            assert secret not in output
+
+    def test_a_second_run_edits_nothing_and_still_verifies(self, stack, host, tmp_path):
+        run_script(stack, host, tmp_path)
+        after_first = files(stack)
+        host.calls.clear()
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 0
+        assert files(stack) == after_first
+        assert "already in place" in output
+
+    def test_every_up_names_the_service_and_carries_no_deps(self, stack, host, tmp_path):
+        run_script(stack, host, tmp_path)
+
+        ups = [argv for argv in host.calls if argv[:3] == ["docker", "compose", "up"]]
+        assert ups
+        for argv in ups:
+            assert "--no-deps" in argv
+            assert argv[-1] in ("email-agent", "api-proxy")
+            if argv[-1] == "api-proxy":
+                assert "--dry-run" in argv
+
+
+class TestApplyStopsAndPutsTheFilesBack:
+    def stopped(self, stack, host, tmp_path):
+        before = files(stack)
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3
+        assert files(stack) == before
+        assert not [argv for argv in host.changing_calls() if argv[:3] == ["docker", "compose", "up"]]
+        assert "put back" in output
+        return output
+
+    def test_when_another_service_would_receive_the_setting(self, stack, host, tmp_path):
+        host.leak_to = "calendar-agent"
+
+        assert "calendar-agent" in self.stopped(stack, host, tmp_path)
+
+    def test_when_the_pull_fails(self, stack, host, tmp_path):
+        host.pull_fails = True
+
+        assert "pull" in self.stopped(stack, host, tmp_path)
+
+    def test_when_the_pull_does_not_bring_the_commit(self, stack, host, tmp_path):
+        host.pull_brings_commit = False
+
+        assert COMMIT in self.stopped(stack, host, tmp_path)
+
+    def test_when_a_file_changed_between_the_plan_and_the_yes(self, stack, host, tmp_path):
+        printed = []
+
+        def ask(prompt):
+            (stack / ".env").write_text(ENV + "OTHER=1\n")
+            return "yes"
+
+        status = enable_relay.main(
+            ["--stack-dir", str(stack), "--label-id", LABEL, "--expect-commit", COMMIT,
+             "--backup-dir", str(tmp_path / "backups")],
+            run=host, ask=ask, out=printed.append, sleep=lambda s: None, environ={},
+        )
+
+        assert status == 3
+        assert (stack / ".env").read_text() == ENV + "OTHER=1\n"
+        assert host.changing_calls() == []
+
+
+class TestVerification:
+    def test_a_service_that_does_not_report_the_relay_on_fails_the_run_and_prints_the_undo(
+        self, stack, host, tmp_path
+    ):
+        host.log_override = "email-agent: INFO relay: off (EMAIL_AGENT_RELAY_LABEL_ID is not set)\n"
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3
+        assert "UNDO" in output
+        assert "did not report" in output
+
+    def test_a_service_that_refuses_to_start_fails_at_once(self, stack, host, tmp_path):
+        host.log_override = "email-agent: ERROR refusing to start: EMAIL_AGENT_API_KEYS: entry 1 has an empty token\n"
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3
+        assert "refusing to start" in output
+
+    def test_another_labels_line_does_not_pass(self, stack, host, tmp_path):
+        host.log_override = "email-agent: INFO " + thread_relay.startup_message(
+            thread_relay.RelaySettings("Label_9000010")
+        )[1] + "\n"
+
+        status, _, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3
+
+    def test_the_line_it_waits_for_is_the_one_the_service_logs(self):
+        line = "email-agent: INFO " + thread_relay.startup_message(thread_relay.RelaySettings(LABEL))[1]
+
+        assert enable_relay.relay_is_on(line + "\n", LABEL)
+        assert not enable_relay.relay_is_on(line.replace(LABEL, "Label_900002") + "\n", LABEL)
+
+    def test_the_label_grammar_is_the_services(self):
+        for value in ["Label_1", "Label_ab-C_9", "INBOX", "Label_", "label_1", "Label_" + "9" * 65]:
+            accepted = thread_relay.load_relay_settings({NAME: value}).enabled
+            assert bool(enable_relay.LABEL_ID.fullmatch(value)) == accepted
+
+
+class TestComposeText:
+    def test_comments_and_blank_lines_inside_the_block_are_kept(self):
+        text = LIST_COMPOSE.replace(
+            "      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}\n",
+            "      # rollout mode\n\n      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}\n",
+        )
+
+        edited = enable_relay.add_environment_entry(text, "email-agent", NAME)
+
+        assert edited == text.replace(
+            "      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}\n",
+            "      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}\n" f"      - {NAME}=${{{NAME}}}\n",
+        )
+
+    def test_an_entry_already_there_in_the_expected_form_is_left_alone(self):
+        once = enable_relay.add_environment_entry(LIST_COMPOSE, "email-agent", NAME)
+
+        assert enable_relay.add_environment_entry(once, "email-agent", NAME) == once
+
+    @pytest.mark.parametrize(
+        "entry", [f"      - {NAME}=Label_900002\n", f"      - {NAME}\n", f'      - "{NAME}=${{OTHER}}"\n']
+    )
+    def test_an_entry_already_there_in_another_form_is_refused(self, entry):
+        text = LIST_COMPOSE.replace(
+            "      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}\n",
+            "      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}\n" + entry,
+        )
+
+        with pytest.raises(enable_relay.Refused):
+            enable_relay.add_environment_entry(text, "email-agent", NAME)
+
+    @pytest.mark.parametrize(
+        "damage",
+        [
+            lambda t: t.replace("    environment:\n      - PROXY_API_KEY=${PROXY_API_KEY}\n      - EMAIL_AGENT_API_KEYS", "    environment:\n\t  - PROXY_API_KEY=${PROXY_API_KEY}\n      - EMAIL_AGENT_API_KEYS"),
+            lambda t: t.replace("  email-agent:\n", "  email-agent: &agent\n"),
+            lambda t: t.replace("      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}\n", "      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}\n      <<: *common\n"),
+            lambda t: t.replace("    environment:\n      - PROXY_API_KEY=${PROXY_API_KEY}\n      - EMAIL_AGENT_API_KEYS=${EMAIL_AGENT_API_KEYS}\n      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}\n", "    environment:\n"),
+            lambda t: t.replace("services:\n", "services: {}\n"),
+            lambda t: t + "  email-agent:\n    image: x\n",
+        ],
+    )
+    def test_a_shape_it_cannot_edit_safely_is_refused(self, damage):
+        text = damage(LIST_COMPOSE)
+        assert text != LIST_COMPOSE
+
+        with pytest.raises(enable_relay.Refused):
+            enable_relay.add_environment_entry(text, "email-agent", NAME)
+
+    def test_the_last_service_in_the_file_with_no_trailing_newline(self):
+        text = MAP_COMPOSE.rstrip("\n")
+
+        edited = enable_relay.add_environment_entry(text, "email-agent", NAME)
+
+        assert edited == MAP_COMPOSE + f"      {NAME}: ${{{NAME}}}\n"
+
+
+class TestEnvText:
+    def test_appends_with_a_newline_when_the_file_has_none(self):
+        assert enable_relay.set_env_value("A=1", NAME, LABEL) == f"A=1\n{NAME}={LABEL}\n"
+
+    def test_fills_in_an_empty_assignment_in_place(self):
+        assert enable_relay.set_env_value(f"A=1\n{NAME}=\nB=2\n", NAME, LABEL) == f"A=1\n{NAME}={LABEL}\nB=2\n"
+
+    def test_the_same_value_is_left_alone(self):
+        text = f"A=1\n{NAME}={LABEL}\n"
+
+        assert enable_relay.set_env_value(text, NAME, LABEL) == text
+
+    @pytest.mark.parametrize("existing", [f"{NAME}=Label_900002\n", f"{NAME}={LABEL}\n{NAME}={LABEL}\n", f"export {NAME}={LABEL}\n"])
+    def test_another_value_or_a_repeated_or_exported_name_is_refused(self, existing):
+        with pytest.raises(enable_relay.Refused):
+            enable_relay.set_env_value("A=1\n" + existing, NAME, LABEL)
