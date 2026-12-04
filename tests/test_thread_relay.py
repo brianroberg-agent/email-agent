@@ -347,14 +347,31 @@ class TestANamelessAttachment:
     def test_the_message_is_reported_as_having_an_attachment(self):
         payload = {"mimeType": "multipart/mixed", "parts": [BODY_TEXT, {"mimeType": "multipart/mixed", "parts": [ATTACHED_TEXT]}]}
 
-        assert thread_relay.has_attachment_disposition(payload) is True
-        assert thread_relay.has_attachment_disposition({"mimeType": "multipart/mixed", "parts": [BODY_TEXT]}) is False
+        assert thread_relay.has_attachment_part(payload) is True
+        assert thread_relay.has_attachment_part({"mimeType": "multipart/mixed", "parts": [BODY_TEXT]}) is False
 
     def test_an_inline_part_is_still_the_body(self):
         inline = {**BODY_TEXT, "headers": [{"name": "Content-Disposition", "value": "inline"}]}
 
         assert extract_text(inline) == ("the body", "plain")
-        assert thread_relay.has_attachment_disposition(inline) is False
+        assert thread_relay.has_attachment_part(inline) is False
+
+
+class TestANamedInlinePart:
+    """r2n-6: a part with a file name is not taken for the body, so the
+    message must say it has an attachment, inline or not."""
+
+    def test_its_text_is_left_out_and_it_is_reported(self):
+        part = {
+            "mimeType": "text/plain",
+            "filename": "note.txt",
+            "headers": [{"name": "Content-Disposition", "value": "inline; filename=note.txt"}],
+            "body": {"data": b64("in the file")},
+        }
+
+        for payload in (part, {"mimeType": "multipart/mixed", "parts": [part]}):
+            assert extract_text(payload) == ("", "none")
+            assert thread_relay.has_attachment_part(payload) is True
 
 
 class TestHtmlToText:

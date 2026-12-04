@@ -255,19 +255,21 @@ def _is_attachment(part: dict) -> bool:
     return bool(part.get("filename")) or _sent_as_attachment(part)
 
 
-def has_attachment_disposition(part: object, depth: int = 0) -> bool:
-    """True when any part of a payload was sent with Content-Disposition
-    attachment, named or not."""
+def has_attachment_part(part: object, depth: int = 0) -> bool:
+    """True when any part of a payload is one _find_text leaves out as an
+    attachment: it has a file name, or was sent with Content-Disposition
+    attachment. The same rule decides both, so a message whose text was
+    left out for this reason says it has an attachment."""
     if depth > MAX_PART_DEPTH:
         raise MalformedThread("a message's parts are nested too deeply")
     if not isinstance(part, dict):
         raise MalformedThread("a message part is not an object")
-    if _sent_as_attachment(part):
+    if _is_attachment(part):
         return True
     parts = part.get("parts", [])
     if not isinstance(parts, list):
         raise MalformedThread("a message's parts are not a list")
-    return any(has_attachment_disposition(child, depth + 1) for child in parts)
+    return any(has_attachment_part(child, depth + 1) for child in parts)
 
 
 def _find_text(part: object, wanted: str, depth: int) -> str | None:
