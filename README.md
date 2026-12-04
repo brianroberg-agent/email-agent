@@ -20,7 +20,7 @@ api-proxy (handles OAuth)   the local LLM at MLX_URL (model MLX_MODEL; summarize
 Gmail
 ```
 
-**Privacy**: The text of received mail is read by the local model on this machine and, by default, is not returned to the caller as written. The calling agent sees message IDs, dates, sender addresses, subject lines, snippets (~100 chars), labels, LLM-generated summaries and answers, and, for `GET /drafts/{draft_id}`, a draft's own body (which can quote received mail when the draft is a reply).
+**Privacy**: The text of received mail is read by the local model on this machine. The route made to return it as written is the label-gated relay below, which is off by default. Apart from that, the calling agent sees message IDs, dates, sender addresses, subject lines, snippets (~100 chars), labels, LLM-generated summaries and answers, and, for `GET /drafts/{draft_id}`, a draft's own body (which can quote received mail when the draft is a reply). A snippet is a short excerpt as written, and `POST /ask-about` returns what the local model says about the first 3,000 characters of a message in answer to the caller's own question, which can include text the model repeats.
 
 **The label-gated relay, off by default**: `GET /threads/{thread_id}/text` returns the text of a thread's messages when the mailbox owner has applied the relay label to that thread by hand. With `EMAIL_AGENT_RELAY_LABEL_ID` unset it refuses every request. See [The relay label](#the-relay-label).
 

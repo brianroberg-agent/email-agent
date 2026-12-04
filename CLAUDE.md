@@ -4,7 +4,7 @@ This file provides guidance to Claude Code when working with this project.
 
 ## Project Overview
 
-This is an email agent server - a privacy-focused FastAPI wrapper around the Gmail API. By default email bodies stay on the local machine and only metadata and LLM-generated summaries are returned to calling agents. The route that returns received mail as written is the label-gated thread relay (`GET /threads/{thread_id}/text`, off unless `EMAIL_AGENT_RELAY_LABEL_ID` is set); `GET /drafts/{draft_id}` returns a draft's own body, and the search and draft-list routes return snippets.
+This is an email agent server - a privacy-focused FastAPI wrapper around the Gmail API. By default email bodies stay on the local machine and only metadata and LLM-generated summaries are returned to calling agents. The route made to return received mail as written is the label-gated thread relay (`GET /threads/{thread_id}/text`, off unless `EMAIL_AGENT_RELAY_LABEL_ID` is set); `GET /drafts/{draft_id}` returns a draft's own body, the search and draft-list routes return snippets, and `/ask-about` returns whatever the local model says about a message's first 3,000 characters.
 
 The server communicates with Gmail through an API proxy that handles Google OAuth authentication and human-in-the-loop controls. The agent authenticates with the proxy using an API key.
 
