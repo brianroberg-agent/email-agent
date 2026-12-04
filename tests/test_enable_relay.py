@@ -94,6 +94,7 @@ class FakeHost:
         self.no_build_context = False
         self.silent_dry_run: set[str] = set()
         self.explode: tuple[str, BaseException] | None = None
+        self.config_prefix = ""
         self.envs: list[dict] = []
         self.started = self.resolved()
 
@@ -150,7 +151,7 @@ class FakeHost:
             if rest == ["version"]:
                 return 0, "Docker Compose version v5.5.1\n"
             if rest == ["config", "--format", "json"]:
-                return 0, json.dumps(self.resolved())
+                return 0, self.config_prefix + json.dumps(self.resolved(), indent=2) + "\n"
             if rest[0] == "up" and "--dry-run" in rest:
                 assert "--build" not in rest
                 service = rest[-1]
@@ -861,3 +862,56 @@ class TestTheStartUpLineIsWhatIsVerified:
 
         assert status == 0
         assert "Verified, from the service's log: " + ON_LINE.strip() in output
+
+
+WARNING_LINE = 'time="2026-12-01T09:00:00-05:00" level=warning msg="the attribute `version` is obsolete, it will be ignored"'
+
+
+class TestComposeWarningsAndWording:
+    """r3-6: a warning Compose prints beside its answer, and the wording of
+    its dry run on a terminal, are read rather than refused."""
+
+    def test_a_warning_before_the_resolved_configuration(self, stack, host, tmp_path):
+        host.config_prefix = WARNING_LINE + "\n"
+
+        status, _, _ = run_script(stack, host, tmp_path, "--dry-run")
+
+        assert status == 0
+
+    def test_a_warning_in_the_dry_run(self, stack, host, tmp_path):
+        host.extra_dry_run_lines = [WARNING_LINE]
+
+        status, output, _ = run_script(stack, host, tmp_path, "--dry-run")
+
+        assert status == 0 and "obsolete" in output
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            " ✔ DRY-RUN MODE -  Container stack-email-agent-1  Running   0.0s",
+            "DRY-RUN MODE -  Container stack-email-agent-1  Recreate",
+            " Container stack-email-agent-1  Recreated  1.25s ",
+        ],
+    )
+    def test_the_terminal_wording_of_a_dry_run_line(self, line):
+        assert enable_relay.dry_run_problems(line + "\n", "stack", "email-agent") == []
+        assert enable_relay.dry_run_state(line + "\n", "stack", "email-agent") is not None
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'time="x" level=error msg="boom"',
+            "level=warning something else",
+            " Container stack-email-agent-1 Removed",
+        ],
+    )
+    def test_anything_else_is_still_a_line_it_does_not_recognise(self, line):
+        assert enable_relay.dry_run_problems(line + "\n", "stack", "email-agent")
+
+    def test_text_that_holds_no_configuration_is_still_refused(self, stack, host, tmp_path):
+        host.resolved = lambda: "not a configuration"
+        host.started = {}
+
+        status, output, _ = run_script(stack, host, tmp_path, "--dry-run")
+
+        assert status == 2 and "did not print JSON" in output

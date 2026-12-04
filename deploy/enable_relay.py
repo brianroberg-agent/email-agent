@@ -48,9 +48,12 @@ VERIFY_SECONDS = 120
 VERIFY_INTERVAL = 2
 
 _DRY_RUN_LINE = re.compile(
-    r"\s*(?:DRY-RUN MODE -\s*)?(?:[✔✓]\s*)?Container (\S+)\s+"
-    r"(Running|Recreate|Recreated|Created|Creating|Starting|Started)\s*"
+    r"\s*(?:[✔✓]\s*)?(?:DRY-RUN MODE -\s*)?(?:[✔✓]\s*)?Container (\S+)\s+"
+    r"(Running|Recreate|Recreated|Created|Creating|Starting|Started)"
+    r"(?:\s+\d+(?:\.\d+)?s)?\s*"
 )
+# A warning Compose prints beside its answer (stderr is read with stdout).
+_COMPOSE_WARNING = re.compile(r'time="[^"]*" level=warning msg=".*"\s*')
 _DRY_RUN_HEADER = re.compile(r"\s*\[\+\] .*")
 
 
@@ -200,7 +203,7 @@ def dry_run_problems(output: str, project: str, service: str) -> list[str]:
     problems = []
     container = container_pattern(project, service)
     for line in output.splitlines():
-        if not line.strip() or _DRY_RUN_HEADER.fullmatch(line):
+        if not line.strip() or _DRY_RUN_HEADER.fullmatch(line) or _COMPOSE_WARNING.fullmatch(line):
             continue
         match = _DRY_RUN_LINE.fullmatch(line)
         if not match:
@@ -248,6 +251,19 @@ def relay_is_on(logs: str, label_id: str) -> bool:
     return line is not None and re.search(
         rf"relay: on: .*label id {re.escape(label_id)}(?![A-Za-z0-9_-])", line
     ) is not None
+
+
+def resolved_config(output: str) -> dict | None:
+    """The object `docker compose config --format json` printed, with any
+    warning lines before it left out; None when there is no such object."""
+    lines = output.splitlines(keepends=True)
+    while lines and _COMPOSE_WARNING.fullmatch(lines[0].rstrip("\n")):
+        lines.pop(0)
+    try:
+        config = json.loads("".join(lines))
+    except ValueError:
+        return None
+    return config if isinstance(config, dict) else None
 
 
 def config_differences(before: dict, after: dict, path: tuple = ()) -> list[tuple]:
@@ -298,10 +314,7 @@ class Rollout:
         status, output = self.compose("config", "--format", "json")
         if status != 0:
             return None
-        try:
-            return json.loads(output)
-        except ValueError:
-            return None
+        return resolved_config(output)
 
     def undo_lines(self) -> list[str]:
         service = self.args.service
