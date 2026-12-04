@@ -530,7 +530,7 @@ class Rollout:
             raise
         self.out("Both files were put back as they were. No container was rebuilt.")
         if self.pulled:
-            self.out(f"The checkout {self.checkout} was pulled before this; the pull is not undone.")
+            self.out(f"A 'git pull' was started in {self.checkout} before this; whatever it did is not undone.")
         return 3
 
     def apply(self) -> int:
@@ -606,11 +606,11 @@ class Rollout:
             return self.put_back(f"the setting does not reach '{service}' with the value written")
 
         if not self.has_commit:
+            self.pulled = True
             status, output = self.git("pull", "--ff-only")
             if status != 0:
                 out(output.strip())
                 return self.put_back(f"'git pull --ff-only' failed in {self.checkout}")
-            self.pulled = True
             if self.git("merge-base", "--is-ancestor", args.expect_commit, "HEAD")[0] != 0:
                 return self.put_back(f"after the pull the checkout still lacks {args.expect_commit}")
             head = self.git("rev-parse", "--short", "HEAD")[1].strip()

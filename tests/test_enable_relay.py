@@ -960,7 +960,7 @@ class TestWhichCodeIsBuilt:
         output = "\n".join(printed)
 
         assert status == 3 and files(stack) == before
-        assert "put back" in output and "pull is not undone" in output
+        assert "put back" in output and "'git pull' was started" in output and "not undone" in output
 
     def test_a_stop_before_any_pull_does_not_mention_one(self, stack, host, tmp_path):
         host.leak_to = "calendar-agent"
@@ -1179,3 +1179,16 @@ class TestATerminatingSignalAfterTheYes:
         assert "STOPPED" in output and "put back" in output and signal.Signals(signum).name in output
         assert signal.getsignal(signum) is handler_before
         assert not [argv for argv in host.changing_calls() if argv[:3] == ["docker", "compose", "up"]]
+
+
+class TestAnInterruptedPull:
+    """r2n-9."""
+
+    def test_the_stop_says_a_pull_was_started(self, stack, host, tmp_path):
+        host.explode = ("pull", OSError("interrupted"))
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3
+        assert "'git pull' was started" in output.split("STOPPED")[-1]
+
