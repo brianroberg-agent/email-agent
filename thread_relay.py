@@ -181,7 +181,8 @@ def outside_spam_and_trash(messages: list[dict]) -> list[dict]:
 def thread_carries_label(messages: list[dict], label_id: str | None) -> bool:
     """True when at least one message has exactly `label_id` among its label
     ids. Gmail keeps labels on messages, and a reply that arrives after the
-    conversation was labelled may not carry the label itself."""
+    conversation was labelled does not inherit the label (Gmail API guide,
+    "Manage labels")."""
     return any(_carries_label(message, label_id) for message in messages)
 
 
