@@ -966,3 +966,29 @@ class TestWhichCodeIsBuilt:
         status, output, _ = run_script(stack, host, tmp_path)
 
         assert status == 3 and "pull" not in output.split("STOPPED")[-1]
+
+
+class TestWhichProxyTheServiceCalls:
+    """r3-8: the precondition is checked on a Compose service; the plan says
+    which host the email agent actually calls."""
+
+    def test_the_default_proxy_host_is_printed_with_a_warning(self, stack, host, tmp_path):
+        status, output, _ = run_script(stack, host, tmp_path, "--dry-run")
+
+        assert status == 0
+        assert "host.docker.internal:8000" in output
+        assert "WARNING" in output and "cannot tell" in output
+
+    def test_a_url_on_the_proxy_service_is_printed_without_one(self, stack, host, tmp_path):
+        compose = LIST_COMPOSE.replace(
+            "      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}\n",
+            "      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}\n      - PROXY_URL=http://user:SECRETCANARY-PW@api-proxy:8000\n",
+        )
+        (stack / "docker-compose.yml").write_text(compose)
+        host.started = host.resolved()
+
+        status, output, _ = run_script(stack, host, tmp_path, "--dry-run")
+
+        assert status == 0
+        assert "calls the proxy at api-proxy:8000" in output
+        assert "cannot tell" not in output and "SECRETCANARY-PW" not in output

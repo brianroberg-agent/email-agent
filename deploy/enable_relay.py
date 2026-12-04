@@ -36,6 +36,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 NAME = "EMAIL_AGENT_RELAY_LABEL_ID"
 # The same grammar the service applies to the setting (thread_relay.py).
@@ -44,6 +45,8 @@ COMPOSE_NAMES = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-c
 OVERRIDE_NAMES = tuple(
     name.replace(".y", ".override.y") for name in COMPOSE_NAMES
 )
+# proxy_client.py's default when PROXY_URL is unset.
+DEFAULT_PROXY_URL = "http://host.docker.internal:8000"
 VERIFY_SECONDS = 120
 VERIFY_INTERVAL = 2
 
@@ -399,6 +402,16 @@ class Rollout:
                     f"the proxy's protection is configured but is not running: Compose would "
                     f"recreate '{proxy}' (or its dry run did not say the container is running as configured). Deploy the proxy first."
                 )
+
+        # Which proxy the service calls. Only the host and port are printed.
+        url = urlsplit(str(service_environment(self.before, service).get("PROXY_URL") or DEFAULT_PROXY_URL))
+        where = f"{url.hostname}:{url.port}" if url.port else str(url.hostname)
+        out(f"Proxy URL: '{service}' calls the proxy at {where}.")
+        if url.hostname != proxy:
+            self.warnings.append(
+                f"'{service}' calls its proxy at {where}, and this script cannot tell whether that is "
+                f"the service '{proxy}' checked above; check by hand that it is"
+            )
 
         # Where the service is built from.
         context = (services[service].get("build") or {}).get("context")
