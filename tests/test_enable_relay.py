@@ -5,7 +5,9 @@ synthetic."""
 
 import importlib.util
 import json
+import os
 import re
+import signal
 import stat
 from pathlib import Path
 
@@ -1147,3 +1149,33 @@ class TestWhenPuttingBackFails:
         after_stop = output.split("STOPPED", 1)[1]
         assert "could not be put back" in after_stop and str(tmp_path / "backups") in after_stop
         assert "UNDO" in after_stop
+
+
+class TestATerminatingSignalAfterTheYes:
+    """r2n-4: a dropped session (SIGHUP) or a kill (SIGTERM) is handled like
+    any other interruption, and the handlers are put back afterwards."""
+
+    @pytest.mark.parametrize("signum", [signal.SIGHUP, signal.SIGTERM])
+    def test_during_the_pull_the_files_are_put_back(self, signum, stack, host, tmp_path):
+        before = files(stack)
+        handler_before = signal.getsignal(signum)
+        real = host.__call__
+
+        def run(argv, cwd=None, env=None):
+            if "pull" in argv:
+                os.kill(os.getpid(), signum)
+            return real(argv, cwd=cwd, env=env)
+
+        printed = []
+        status = enable_relay.main(
+            ["--stack-dir", str(stack), "--label-id", LABEL, "--expect-commit", COMMIT,
+             "--backup-dir", str(tmp_path / "backups")],
+            run=run, ask=lambda prompt: "yes", out=printed.append, sleep=lambda s: None, environ={},
+        )
+        output = "\n".join(printed)
+
+        assert status == 3
+        assert files(stack) == before
+        assert "STOPPED" in output and "put back" in output and signal.Signals(signum).name in output
+        assert signal.getsignal(signum) is handler_before
+        assert not [argv for argv in host.changing_calls() if argv[:3] == ["docker", "compose", "up"]]

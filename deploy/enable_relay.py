@@ -32,6 +32,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -58,6 +59,14 @@ _DRY_RUN_LINE = re.compile(
 # A warning Compose prints beside its answer (stderr is read with stdout).
 _COMPOSE_WARNING = re.compile(r'time="[^"]*" level=warning msg=".*"\s*')
 _DRY_RUN_HEADER = re.compile(r"\s*\[\+\] .*")
+
+
+class Signalled(Exception):
+    """SIGHUP or SIGTERM arrived after the yes."""
+
+
+def _raise_signalled(signum, frame):
+    raise Signalled(signal.Signals(signum).name)
 
 
 class Refused(Exception):
@@ -537,13 +546,21 @@ class Rollout:
             out("STOPPED: a file changed since the plan was made. Nothing was changed; run it again.")
             return 3
         self.rebuild_started = False
+        # A dropped session or a kill ends Python without an exception, so
+        # for the length of the apply they are turned into one.
+        previous = {}
+        for signum in (signal.SIGHUP, signal.SIGTERM):
+            try:
+                previous[signum] = signal.signal(signum, _raise_signalled)
+            except ValueError:  # not the main thread: the default stays
+                pass
         try:
             return self.apply_edits()
         except BaseException as error:
             # Nothing after the yes may leave the files edited without
-            # saying so: an interrupt, a command that cannot be run, an
-            # answer in a shape this script did not expect.
-            what = type(error).__name__
+            # saying so: an interrupt, a signal, a command that cannot be
+            # run, an answer in a shape this script did not expect.
+            what = f"{type(error).__name__} {error}".strip() if isinstance(error, Signalled) else type(error).__name__
             if self.rebuild_started:
                 out(f"STOPPED: interrupted ({what}) after the rebuild of '{service}' started. The edits are still in the files.")
                 for line in self.undo_lines():
@@ -553,6 +570,9 @@ class Rollout:
             if isinstance(error, Exception):
                 return 3
             raise
+        finally:
+            for signum, handler in previous.items():
+                signal.signal(signum, handler)
 
     def apply_edits(self) -> int:
         args, out = self.args, self.out
