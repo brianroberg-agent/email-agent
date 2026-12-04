@@ -1192,3 +1192,31 @@ class TestAnInterruptedPull:
         assert status == 3
         assert "'git pull' was started" in output.split("STOPPED")[-1]
 
+
+
+class TestAProxyUrlThatDoesNotParse:
+    """r2n-7: it is a warning without the value, not a traceback, and no part
+    of a password is printed."""
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://api-proxy:port",
+            "http://user:SECRETCANARY?x@api-proxy:8000",
+            "http://user:900123/x@api-proxy:8000",
+            "http://[api-proxy:8000",
+        ],
+    )
+    def test_the_plan_still_prints_and_repeats_nothing_from_the_url(self, url, stack, host, tmp_path):
+        compose = LIST_COMPOSE.replace(
+            "      - EMAIL_AGENT_AUTH=${EMAIL_AGENT_AUTH}\n",
+            f"      - EMAIL_AGENT_AUTH=${{EMAIL_AGENT_AUTH}}\n      - PROXY_URL={url}\n",
+        )
+        (stack / "docker-compose.yml").write_text(compose)
+        host.started = host.resolved()
+
+        status, output, _ = run_script(stack, host, tmp_path, "--dry-run")
+
+        assert status == 0
+        assert "PROXY_URL could not be read" in output
+        assert "SECRETCANARY" not in output and "900123" not in output

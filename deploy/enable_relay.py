@@ -288,6 +288,21 @@ def resolved_config(output: str) -> dict | None:
     return config if isinstance(config, dict) else None
 
 
+def proxy_host(url: str) -> str | None:
+    """host or host:port of a proxy URL, or None when it does not parse
+    cleanly. Nothing else of the URL is returned: it can hold a password,
+    and a password with '/', '?' or '#' in it makes the parser take part of
+    it for the host."""
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if not host or ("@" in url and parts.username is None) or "@" in parts.path + parts.query + parts.fragment:
+        return None
+    return f"{host}:{port}" if port else host
+
+
 def config_differences(before: dict, after: dict, path: tuple = ()) -> list[tuple]:
     """Paths at which two resolved configurations differ."""
     if isinstance(before, dict) and isinstance(after, dict):
@@ -424,10 +439,15 @@ class Rollout:
                 )
 
         # Which proxy the service calls. Only the host and port are printed.
-        url = urlsplit(str(service_environment(self.before, service).get("PROXY_URL") or DEFAULT_PROXY_URL))
-        where = f"{url.hostname}:{url.port}" if url.port else str(url.hostname)
-        out(f"Proxy URL: '{service}' calls the proxy at {where}.")
-        if url.hostname != proxy:
+        where = proxy_host(str(service_environment(self.before, service).get("PROXY_URL") or DEFAULT_PROXY_URL))
+        if where is None:
+            self.warnings.append(
+                f"the PROXY_URL could not be read as a URL, so this script cannot say which proxy "
+                f"'{service}' calls; check by hand that it is the service '{proxy}' checked above"
+            )
+        else:
+            out(f"Proxy URL: '{service}' calls the proxy at {where}.")
+        if where is not None and where.rsplit(":", 1)[0] != proxy and where != proxy:
             self.warnings.append(
                 f"'{service}' calls its proxy at {where}, and this script cannot tell whether that is "
                 f"the service '{proxy}' checked above; check by hand that it is"
