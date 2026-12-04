@@ -619,7 +619,16 @@ class Rollout:
         return 3
 
 
-def main(argv=None, *, run=system_run, ask=input, out=print, sleep=time.sleep, environ=None) -> int:
+def main(
+    argv=None,
+    *,
+    run=system_run,
+    ask=input,
+    out=print,
+    sleep=time.sleep,
+    environ=None,
+    stdin_is_terminal=None,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--stack-dir", required=True, help="the Docker Compose project directory")
     parser.add_argument("--label-id", required=True, help="the relay label's Gmail id (Label_...)")
@@ -640,7 +649,16 @@ def main(argv=None, *, run=system_run, ask=input, out=print, sleep=time.sleep, e
     if args.dry_run:
         out("DRY RUN: nothing was changed.")
         return 0
-    if ask("Type yes to apply this plan: ").strip() != "yes":
+    if stdin_is_terminal is None:
+        stdin_is_terminal = ask is not input or sys.stdin.isatty()
+    if not stdin_is_terminal:
+        out("Not confirmed: the yes is typed at a terminal, and input is not one. Nothing was changed.")
+        return 1
+    try:
+        answer = ask("Type yes to apply this plan: ")
+    except EOFError:
+        answer = ""
+    if answer.strip() != "yes":
         out("Not confirmed: nothing was changed.")
         return 1
     return rollout.apply()

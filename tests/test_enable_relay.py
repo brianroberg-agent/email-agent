@@ -992,3 +992,46 @@ class TestWhichProxyTheServiceCalls:
         assert status == 0
         assert "calls the proxy at api-proxy:8000" in output
         assert "cannot tell" not in output and "SECRETCANARY-PW" not in output
+
+
+class TestTheYesIsTyped:
+    """r3-9."""
+
+    def main(self, stack, host, tmp_path, **kwargs):
+        printed = []
+        status = enable_relay.main(
+            ["--stack-dir", str(stack), "--label-id", LABEL, "--expect-commit", COMMIT,
+             "--backup-dir", str(tmp_path / "backups")],
+            run=host, out=printed.append, sleep=lambda s: None, environ={}, **kwargs,
+        )
+        return status, "\n".join(printed)
+
+    def test_input_that_is_not_a_terminal_is_not_asked_and_changes_nothing(self, stack, host, tmp_path):
+        before = files(stack)
+
+        status, output = self.main(
+            stack, host, tmp_path, ask=lambda prompt: pytest.fail("asked"), stdin_is_terminal=False
+        )
+
+        assert status == 1 and "terminal" in output
+        assert files(stack) == before and host.changing_calls() == []
+
+    def test_end_of_input_at_the_question_is_not_a_yes(self, stack, host, tmp_path):
+        before = files(stack)
+
+        def ask(prompt):
+            raise EOFError
+
+        status, output = self.main(stack, host, tmp_path, ask=ask, stdin_is_terminal=True)
+
+        assert status == 1 and "Not confirmed" in output
+        assert files(stack) == before and host.changing_calls() == []
+
+    def test_a_dry_run_needs_no_terminal(self, stack, host, tmp_path):
+        printed = []
+        status = enable_relay.main(
+            ["--stack-dir", str(stack), "--label-id", LABEL, "--expect-commit", COMMIT, "--dry-run"],
+            run=host, out=printed.append, sleep=lambda s: None, environ={}, stdin_is_terminal=False,
+        )
+
+        assert status == 0
