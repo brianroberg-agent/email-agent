@@ -915,3 +915,54 @@ class TestComposeWarningsAndWording:
         status, output, _ = run_script(stack, host, tmp_path, "--dry-run")
 
         assert status == 2 and "did not print JSON" in output
+
+
+class TestWhichCodeIsBuilt:
+    """r3-7: --expect-commit is a lower bound, so the run says what it built
+    from, does not build local changes, and says when it moved the checkout."""
+
+    def test_a_checkout_with_local_changes_is_refused(self, stack, host, tmp_path):
+        host.dirty = True
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 2 and "local changes" in output
+        assert host.changing_calls() == []
+
+    def test_the_commit_built_from_is_printed_after_a_pull(self, stack, host, tmp_path):
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 0
+        assert f"Pulled: the checkout is now at {COMMIT}" in output
+
+    def test_a_stop_after_the_pull_says_the_checkout_moved(self, stack, host, tmp_path):
+        before = files(stack)
+        host.silent_dry_run = set()
+        calls = {"n": 0}
+        real = host.__call__
+
+        def run(argv, cwd=None, env=None):
+            if "--dry-run" in argv and argv[-1] == "email-agent":
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    host.calls.append(list(argv))
+                    return 0, ""
+            return real(argv, cwd=cwd, env=env)
+
+        printed = []
+        status = enable_relay.main(
+            ["--stack-dir", str(stack), "--label-id", LABEL, "--expect-commit", COMMIT,
+             "--backup-dir", str(tmp_path / "backups")],
+            run=run, ask=lambda prompt: "yes", out=printed.append, sleep=lambda s: None, environ={},
+        )
+        output = "\n".join(printed)
+
+        assert status == 3 and files(stack) == before
+        assert "put back" in output and "pull is not undone" in output
+
+    def test_a_stop_before_any_pull_does_not_mention_one(self, stack, host, tmp_path):
+        host.leak_to = "calendar-agent"
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3 and "pull" not in output.split("STOPPED")[-1]

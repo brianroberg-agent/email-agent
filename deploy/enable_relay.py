@@ -303,6 +303,7 @@ class Rollout:
         self.stack = Path(args.stack_dir)
         self.problems: list[str] = []
         self.warnings: list[str] = []
+        self.pulled = False
 
     def compose(self, *rest):
         return self.run(["docker", "compose", *rest], cwd=self.stack, env={"COMPOSE_BAKE": "false", "COMPOSE_PROGRESS": "plain"})
@@ -411,7 +412,7 @@ class Rollout:
         self.has_commit = self.git("merge-base", "--is-ancestor", args.expect_commit, "HEAD")[0] == 0
         out(f"Checkout: {self.checkout} at {head} on {branch or '(detached HEAD)'}")
         if dirty:
-            self.warnings.append(f"the checkout {self.checkout} has local changes; the rebuild will include them")
+            self.problems.append(f"the checkout {self.checkout} has local changes, which the rebuild would include; commit or remove them first")
         if self.has_commit:
             out(f"  It already contains {args.expect_commit}; no pull is needed.")
         elif not branch:
@@ -445,6 +446,8 @@ class Rollout:
         out(f"  3. Check that the resolved configuration changed for '{service}' only.")
         if not self.has_commit:
             out(f"  4. git -C {self.checkout} pull --ff-only, then check for {args.expect_commit}")
+            out("     (the pull brings the branch's newest commit, which may be later than that one;")
+            out("      the run prints the commit it builds from)")
         out(f"  5. docker compose up -d --build --no-deps {service}")
         out(f"  6. Wait up to {VERIFY_SECONDS} s for the service to log: relay: on ... label id {label}")
         out("")
@@ -482,6 +485,8 @@ class Rollout:
         self.restore()
         self.out(f"STOPPED: {why}")
         self.out("Both files were put back as they were. No container was rebuilt.")
+        if self.pulled:
+            self.out(f"The checkout {self.checkout} was pulled before this; the pull is not undone.")
         return 3
 
     def apply(self) -> int:
@@ -550,11 +555,11 @@ class Rollout:
             if status != 0:
                 out(output.strip())
                 return self.put_back(f"'git pull --ff-only' failed in {self.checkout}")
+            self.pulled = True
             if self.git("merge-base", "--is-ancestor", args.expect_commit, "HEAD")[0] != 0:
-                return self.put_back(
-                    f"after the pull the checkout still lacks {args.expect_commit} "
-                    "(the pull itself is not undone)"
-                )
+                return self.put_back(f"after the pull the checkout still lacks {args.expect_commit}")
+            head = self.git("rev-parse", "--short", "HEAD")[1].strip()
+            out(f"Pulled: the checkout is now at {head}, which is what will be built.")
 
         status, service_dry = self.compose("up", "-d", "--no-deps", "--dry-run", service)
         problems = dry_run_problems(service_dry, self.project, service)
