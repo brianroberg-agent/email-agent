@@ -1035,3 +1035,43 @@ class TestTheYesIsTyped:
         )
 
         assert status == 0
+
+
+class TestSeveralLinesForOneService:
+    """r2n-1: any line that is not Running means the service is not running
+    as configured, whatever the order."""
+
+    @pytest.mark.parametrize(
+        "lines",
+        [
+            [" Container stack-api-proxy-1 Recreate", " Container stack-api-proxy-1 Running"],
+            [" Container stack-api-proxy-2 Recreate", " Container stack-api-proxy-1 Running"],
+            [" Container stack-api-proxy-1 Running", " Container stack-api-proxy-2 Recreate"],
+        ],
+    )
+    def test_one_line_that_is_not_running_decides(self, lines):
+        assert enable_relay.dry_run_state("\n".join(lines) + "\n", "stack", "api-proxy") == "Recreate"
+
+    def test_all_running_is_running(self):
+        lines = " Container stack-api-proxy-1 Running\n Container stack-api-proxy-2 Running\n"
+
+        assert enable_relay.dry_run_state(lines, "stack", "api-proxy") == "Running"
+
+    def test_a_running_line_after_a_recreate_does_not_pass_the_proxy_check(self, stack, host, tmp_path):
+        host.started["services"]["api-proxy"]["environment"]["PROTECTED_LABEL_IDS"] = ""
+        real = host.__call__
+
+        def run(argv, cwd=None, env=None):
+            status, output = real(argv, cwd=cwd, env=env)
+            if "--dry-run" in argv and argv[-1] == "api-proxy":
+                output += " Container stack-api-proxy-1 Running\n"
+            return status, output
+
+        printed = []
+        status = enable_relay.main(
+            ["--stack-dir", str(stack), "--label-id", LABEL, "--expect-commit", COMMIT,
+             "--backup-dir", str(tmp_path / "backups"), "--dry-run"],
+            run=run, out=printed.append, sleep=lambda s: None, environ={},
+        )
+
+        assert status == 2 and "not running" in "\n".join(printed)

@@ -219,7 +219,8 @@ def dry_run_problems(output: str, project: str, service: str) -> list[str]:
 def dry_run_state(output: str, project: str, service: str) -> str | None:
     """What Compose's dry run says it would do with this project's container
     for `service` ("Running" when it would leave it alone), or None when no
-    line is about that container. Silence is not "Running"."""
+    line is about that container. Silence is not "Running", and one line
+    that is not "Running" decides, wherever it comes among the lines."""
     container = container_pattern(project, service)
     states = [
         match.group(2)
@@ -228,7 +229,7 @@ def dry_run_state(output: str, project: str, service: str) -> str | None:
     ]
     if not states:
         return None
-    return "Running" if all(state == "Running" for state in states) else states[-1]
+    return next((state for state in states if state != "Running"), "Running")
 
 
 _STARTUP_LINE = re.compile(r"(?:^|\s)relay: (?:on|off)\b")
