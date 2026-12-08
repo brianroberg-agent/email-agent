@@ -4,6 +4,8 @@ application, no proxy. All data here is synthetic."""
 
 import base64
 import logging
+import re
+from pathlib import Path
 
 import pytest
 
@@ -548,3 +550,16 @@ class TestALabelOnADraft:
         messages = [message("m900001", ["SENT", LABEL]), message("m900002", ["DRAFT", LABEL])]
 
         assert thread_carries_label(messages, LABEL)
+
+
+class TestTheImagesPython:
+    """html.parser takes time quadratic in crafted markup before CPython
+    3.12.12 (gh-135462): 23 to 30 s for 50,000 characters, measured. The
+    image's Python is pinned to an exact patch at or after the fix."""
+
+    def test_the_dockerfile_names_an_exact_python_at_or_after_the_fix(self):
+        first = (Path(__file__).parent.parent / "Dockerfile").read_text().split("FROM ", 1)[1].splitlines()[0]
+        match = re.fullmatch(r"python:3\.12\.(\d+)-slim", first.strip())
+
+        assert match, first
+        assert int(match.group(1)) >= 12
