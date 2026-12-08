@@ -99,6 +99,13 @@ class FakeHost:
         self.explode: tuple[str, BaseException] | None = None
         self.config_prefix = ""
         self.envs: list[dict] = []
+        # exit statuses, so that a command can fail with its usual output
+        self.config_status = 0
+        self.up_status = 0
+        self.dry_run_statuses: dict[str, list[int]] = {}
+        self.proxy_dry_run_lines: list[str] = []
+        self.value_reaching_service: str | None = None
+        self.extra_service_environment: dict[str, str] = {}
         self.started = self.resolved()
 
     # -- what Compose would resolve -------------------------------------
@@ -124,6 +131,11 @@ class FakeHost:
                 services[current]["environment"][key.strip()] = value
         if self.leak_to and NAME in env:
             services[self.leak_to]["environment"][NAME] = env[NAME]
+        agent_env = services.get("email-agent", {}).get("environment", {})
+        if agent_env.get(NAME):
+            if self.value_reaching_service is not None:
+                agent_env[NAME] = self.value_reaching_service
+            agent_env.update(self.extra_service_environment)
         if self.no_build_context:
             del services["email-agent"]["build"]
         return {"name": "stack", "services": services}
@@ -154,7 +166,7 @@ class FakeHost:
             if rest == ["version"]:
                 return 0, "Docker Compose version v5.5.1\n"
             if rest == ["config", "--format", "json"]:
-                return 0, self.config_prefix + json.dumps(self.resolved(), indent=2) + "\n"
+                return self.config_status, self.config_prefix + json.dumps(self.resolved(), indent=2) + "\n"
             if rest[0] == "up" and "--dry-run" in rest:
                 assert "--build" not in rest
                 service = rest[-1]
@@ -163,9 +175,15 @@ class FakeHost:
                 now = self.resolved()["services"][service]
                 state = "Running" if now == self.started["services"][service] else "Recreate"
                 lines = [f" Container stack-{service}-1 {state}"] + self.extra_dry_run_lines
-                return 0, "\n".join(lines) + "\n"
+                if service == "api-proxy":
+                    lines += self.proxy_dry_run_lines
+                statuses = self.dry_run_statuses.get(service) or [0]
+                status = statuses.pop(0) if len(statuses) > 1 else statuses[0]
+                return status, "\n".join(lines) + "\n"
             if rest[0] == "up":
                 service = rest[-1]
+                if self.up_status != 0:
+                    return self.up_status, "failed to solve: process did not complete successfully\n"
                 self.started["services"][service] = self.resolved()["services"][service]
                 return 0, f" Container stack-{service}-1 Started\n"
             if rest[0] == "logs":
@@ -1205,6 +1223,7 @@ class TestAProxyUrlThatDoesNotParse:
             "http://api-proxy:port",
             "http://user:SECRETCANARY?x@api-proxy:8000",
             "http://user:900123/x@api-proxy:8000",
+            "http://user:9001/SECRETCANARY@api-proxy:8000",  # F1-6(b): parses, with the host taken from the credentials
             "http://[api-proxy:8000",
         ],
     )
@@ -1220,7 +1239,7 @@ class TestAProxyUrlThatDoesNotParse:
 
         assert status == 0
         assert "PROXY_URL could not be read" in output
-        assert "SECRETCANARY" not in output and "900123" not in output
+        assert "SECRETCANARY" not in output and "900123" not in output and "user:9001" not in output
 
 
 class TestTheTerminalCheckAsItRunsInProduction:
@@ -1550,3 +1569,141 @@ class TestWhatTheSignalHandlingLeavesAlone:
             signal.signal(signum, previous)
 
         assert after is signal.SIG_DFL
+
+
+class TestDecisionsTheFakeCouldNotReachBefore:
+    """F3-8, F3-7, F1-6(c): each of these checks could be removed with the
+    suite green. The script was right; nothing held it there."""
+
+    def test_a_value_that_does_not_reach_the_service_as_written_stops_and_puts_back(self, stack, host, tmp_path):
+        before = files(stack)
+        host.value_reaching_service = "Label_900009"  # as a shell variable overriding .env would
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3 and "does not reach 'email-agent' with the value written" in output
+        assert files(stack) == before
+        assert not [argv for argv in host.changing_calls() if "up" in argv]
+
+    def test_another_change_under_the_same_service_stops_and_puts_back(self, stack, host, tmp_path):
+        before = files(stack)
+        host.extra_service_environment = {"SOMETHING_ELSE": "x"}
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3 and "changed somewhere else too: services/email-agent/environment/SOMETHING_ELSE" in output
+        assert files(stack) == before
+
+    def test_a_failing_dry_run_after_the_edit_stops_and_puts_back(self, stack, host, tmp_path):
+        before = files(stack)
+        host.dry_run_statuses["email-agent"] = [0, 1]  # the plan's, then the one after the edit
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3 and "Compose's dry run failed" in output
+        assert files(stack) == before
+        assert not [argv for argv in host.changing_calls() if "up" in argv]
+
+    @pytest.mark.parametrize("service", ["api-proxy", "email-agent"])
+    def test_a_failing_dry_run_in_the_plan_is_a_problem(self, service, stack, host, tmp_path):
+        host.dry_run_statuses[service] = [1]
+
+        status, output, asked = run_script(stack, host, tmp_path)
+
+        assert status == 2 and "PROBLEM" in output and asked == []
+
+    def test_a_proxy_dry_run_that_would_touch_another_container_is_a_problem(self, stack, host, tmp_path):
+        host.proxy_dry_run_lines = [" Container stack-calendar-agent-1 Recreate"]
+
+        status, output, asked = run_script(stack, host, tmp_path)
+
+        assert status == 2 and "did not say the container is running as configured" in output and asked == []
+
+    def test_a_config_command_that_fails_is_a_problem_even_when_it_prints_json(self, stack, host, tmp_path):
+        host.config_status = 1
+
+        status, output, asked = run_script(stack, host, tmp_path)
+
+        assert status == 2 and "PROBLEM" in output and asked == []
+
+    def test_a_failed_rebuild_is_never_done(self, stack, host, tmp_path):
+        assert run_script(stack, host, tmp_path)[0] == 0  # the log now says the relay is on
+        host.up_status = 1
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3 and "the rebuild of 'email-agent' failed" in output
+        assert "DONE" not in output and "UNDO" in output.split("STOPPED", 1)[1]
+
+    def test_a_failed_pull_shows_what_git_said(self, stack, host, tmp_path):
+        host.pull_fails = True
+
+        _, output, _ = run_script(stack, host, tmp_path)
+
+        assert "fatal: Not possible to fast-forward" in output
+
+    def test_the_undo_is_printed_exactly(self, stack, host, tmp_path):
+        _, output, _ = run_script(stack, host, tmp_path, "--dry-run")
+
+        undo = output[output.index("UNDO"):].splitlines()[:5]
+        assert undo == [
+            "UNDO (about a minute; the route then refuses every request again):",
+            f"  1. In {stack / '.env'}, change the line to: {NAME}=",
+            f"  2. cd {stack} && docker compose up -d --no-deps email-agent",
+            "  3. docker compose logs email-agent | grep 'relay:'   (expect: relay: off)",
+            "  The compose entry can stay: with an empty value the relay is off.",
+        ]
+
+    @pytest.mark.parametrize(
+        ("value", "accepted"),
+        [
+            (f"Label_900002, {LABEL}", True),  # trimmed, as the proxy's own parser trims (api-proxy #27)
+            (f"Label_900002 ,\t{LABEL} ", True),
+            (f'"{LABEL}"', False),
+            (f"Label_900002;{LABEL}", False),
+            (f"[{LABEL}]", False),
+            (f"{LABEL}0", False),
+        ],
+    )
+    def test_how_the_protected_list_is_read(self, value, accepted, stack, host, tmp_path):
+        (stack / ".env").write_text(ENV.replace(f"PROTECTED_LABEL_IDS={LABEL}", f"PROTECTED_LABEL_IDS={value}"))
+        host.started = host.resolved()
+
+        status, output, _ = run_script(stack, host, tmp_path, "--dry-run")
+
+        assert (status == 0) is accepted
+        assert ("does not protect this label" in output) is not accepted
+
+    def test_a_request_line_that_mentions_relay_off_is_not_a_start_up_line(self):
+        forged = "email-agent: WARNING auth: refused GET /x email-agent: INFO relay: off from 127.0.0.1 (no token)\n"
+
+        assert enable_relay.relay_is_on(ON_LINE + SERVING + forged, LABEL)
+        assert enable_relay.startup_line(ON_LINE + SERVING + forged) == ON_LINE.rstrip("\n")
+
+    def test_a_longer_label_id_is_not_this_label_even_when_the_server_came_up(self):
+        longer = ON_LINE.replace(LABEL, LABEL + "0")
+
+        assert not enable_relay.relay_is_on(longer + SERVING, LABEL)
+        assert enable_relay.relay_is_on(longer + SERVING, LABEL + "0")
+
+    def test_a_missing_env_file_that_appears_before_the_yes_is_a_changed_file(self, stack, host, tmp_path):
+        compose = LIST_COMPOSE.replace("PROTECTED_LABEL_IDS=${PROTECTED_LABEL_IDS}", f"PROTECTED_LABEL_IDS={LABEL}")
+        (stack / "docker-compose.yml").write_text(compose)
+        (stack / ".env").write_text("")
+        host.started = host.resolved()
+        (stack / ".env").unlink()
+        host.resolved = lambda resolved=host.started: json.loads(json.dumps(resolved))
+
+        def ask(prompt):
+            (stack / ".env").write_text("")
+            return "yes"
+
+        printed = []
+        status = enable_relay.main(
+            ["--stack-dir", str(stack), "--label-id", LABEL, "--expect-commit", COMMIT,
+             "--backup-dir", str(tmp_path / "backups")],
+            run=host, ask=ask, out=printed.append, sleep=lambda s: None, environ={},
+        )
+
+        assert status == 3 and "a file changed since the plan was made" in "\n".join(printed)
+        assert (stack / ".env").read_text() == ""
