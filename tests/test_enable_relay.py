@@ -1381,3 +1381,64 @@ class TestASecondSignalWhileStopping:
 
         assert files(stack) == before
         assert {signum: signal.getsignal(signum) for signum in handlers} == handlers
+
+
+class TestAStopBeforeAnyFileWasEdited:
+    """F1-5/F3-4: the put-back writes only what this run changed, and does
+    not say files were put back when none was edited."""
+
+    @staticmethod
+    def recorded_writes(monkeypatch):
+        real, writes = enable_relay.write_exact, []
+
+        def write(path, text):
+            writes.append(Path(path).name)
+            real(path, text)
+
+        monkeypatch.setattr(enable_relay, "write_exact", write)
+        return writes
+
+    def test_a_second_run_that_stops_writes_nothing_and_says_the_setting_is_still_there(
+        self, stack, host, tmp_path, monkeypatch
+    ):
+        assert run_script(stack, host, tmp_path)[0] == 0
+        in_place = files(stack)
+        host.head_contains_commit, host.pull_fails = False, True
+        writes = self.recorded_writes(monkeypatch)
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3 and writes == []
+        assert files(stack) == in_place
+        after_stop = output.split("STOPPED", 1)[1]
+        assert "put back" not in after_stop
+        assert "No file was edited by this run" in after_stop and "still in both files" in after_stop
+
+    def test_a_backup_that_fails_leaves_both_files_untouched(self, stack, host, tmp_path, monkeypatch):
+        before = files(stack)
+        writes = self.recorded_writes(monkeypatch)
+
+        def no_space(*args, **kwargs):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(enable_relay.shutil, "copy2", no_space)
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3 and writes == []
+        assert files(stack) == before
+        after_stop = output.split("STOPPED", 1)[1]
+        assert "No file was edited by this run" in after_stop
+        assert "put back" not in after_stop and str(tmp_path / "backups") not in after_stop
+
+    def test_only_a_file_that_differs_is_written_back(self, stack, host, tmp_path, monkeypatch):
+        (stack / ".env").write_text(ENV + f"{NAME}={LABEL}\n")
+        host.started = host.resolved()
+        host.pull_fails = True
+        writes = self.recorded_writes(monkeypatch)
+
+        status, _, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3
+        # the two edits (.env unchanged in content), then only the compose file is put back
+        assert writes == [".env", "docker-compose.yml", "docker-compose.yml"]

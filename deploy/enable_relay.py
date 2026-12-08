@@ -128,6 +128,16 @@ def write_exact(path: Path, text: str) -> None:
     path.write_bytes(text.encode("utf-8"))
 
 
+def write_back(path: Path, text: str) -> None:
+    """Write `text` unless the file already holds exactly that."""
+    try:
+        if read_exact(path) == text:
+            return
+    except (OSError, UnicodeDecodeError):
+        pass
+    write_exact(path, text)
+
+
 # -- pure: the two text edits ---------------------------------------------
 
 
@@ -561,14 +571,24 @@ class Rollout:
         """Both files as they were when the plan was made, byte for byte; a
         .env that did not exist is removed again."""
         if self.env_existed:
-            write_exact(self.env_file, self.env_text)
+            write_back(self.env_file, self.env_text)
         else:
             self.env_file.unlink(missing_ok=True)
-        write_exact(self.compose_file, self.compose_text)
+        write_back(self.compose_file, self.compose_text)
 
     def put_back(self, why: str) -> int:
         _stop_listening()
         self.out(f"STOPPED: {why}")
+        if not self.wrote:
+            already = (self.new_env_text, self.new_compose_text) == (self.env_text, self.compose_text)
+            self.out(
+                "No file was edited by this run"
+                + (": the setting was already in place and is still in both files." if already else ".")
+                + " No container was rebuilt."
+            )
+            if self.pulled:
+                self.out(f"A 'git pull' was started in {self.checkout} before this; whatever it did is not undone.")
+            return 3
         try:
             self.restore()
         except BaseException as error:
@@ -600,6 +620,7 @@ class Rollout:
             out("STOPPED: a file changed since the plan was made. Nothing was changed; run it again.")
             return 3
         self.rebuild_started = False
+        self.wrote = False
         # A dropped session or a kill ends Python without an exception, so
         # for the length of the apply they are turned into one, once.
         global _stopping
@@ -637,7 +658,7 @@ class Rollout:
         edited = (self.new_env_text, self.new_compose_text) != (self.env_text, self.compose_text)
         if edited:
             stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
-            backup = self.backup = Path(args.backup_dir) / stamp
+            backup = Path(args.backup_dir) / stamp
             backup.mkdir(parents=True, mode=0o700)
             backup.chmod(0o700)
             for original in (self.compose_file, self.env_file):
@@ -645,7 +666,9 @@ class Rollout:
                     copy = backup / original.name
                     shutil.copy2(original, copy)
                     copy.chmod(0o600)
+            self.backup = backup
             out(f"Backed up both files to {backup}")
+            self.wrote = True
             write_exact(self.env_file, self.new_env_text)
             write_exact(self.compose_file, self.new_compose_text)
         else:
