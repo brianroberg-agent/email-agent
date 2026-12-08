@@ -866,3 +866,24 @@ def test_the_only_labels_this_service_removes_are_unread_and_inbox():
     for value in removed:
         assert isinstance(value, ast.List)
         assert [element.value for element in value.elts] in (["UNREAD"], ["INBOX"])
+
+
+class TestALabelOnADraft:
+    """F2-1."""
+
+    def test_a_thread_whose_only_labelled_message_is_a_draft_is_refused(self, relay_on, gmail, client):
+        proxy(gmail).get_thread.return_value = gmail_thread(["INBOX"], ["DRAFT", LABEL])
+
+        response = client.get(URL)
+
+        assert response.status_code == 403
+        assert response.json()["refusal"] == "thread_not_labelled"
+        assert_nothing_from_the_thread(response)
+
+    def test_a_draft_in_a_thread_released_by_another_message_is_still_returned(self, relay_on, gmail, client):
+        proxy(gmail).get_thread.return_value = gmail_thread(["SENT", LABEL], ["DRAFT"])
+
+        response = client.get(URL)
+
+        assert response.status_code == 200
+        assert [m["id"] for m in response.json()["untrusted_content"]["messages"]] == ["m900001", "m900002"]

@@ -185,8 +185,13 @@ def thread_carries_label(messages: list[dict], label_id: str | None) -> bool:
     """True when at least one message has exactly `label_id` among its label
     ids. Gmail keeps labels on messages, and a reply that arrives after the
     conversation was labelled does not inherit the label (Gmail API guide,
-    "Manage labels")."""
-    return any(_carries_label(message, label_id) for message in messages)
+    "Manage labels"). A label on a draft does not count: a draft is the one
+    kind of message a caller of this service can create and attach to
+    another thread, so it must not be able to carry a grant there."""
+    return any(
+        _carries_label(message, label_id) and "DRAFT" not in _label_ids(message)
+        for message in messages
+    )
 
 
 _BLOCK_TAGS = frozenset(

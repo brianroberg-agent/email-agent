@@ -531,3 +531,18 @@ class TestASecondHandAppliedLabel:
     @pytest.mark.parametrize("label_id", ["Label_900003", "INBOX", "label_900001", None])
     def test_any_other_label_is_not(self, label_id):
         thread_relay.refuse_hand_applied_label(label_id, frozenset({"Label_900001"}))
+
+
+class TestALabelOnADraft:
+    """F2-1: a draft is the one kind of message a caller can create and move
+    to another thread, so a label on a draft is not a grant."""
+
+    def test_a_label_only_on_a_draft_does_not_grant_the_thread(self):
+        messages = [message("m900001", ["INBOX"]), message("m900002", ["DRAFT", LABEL])]
+
+        assert not thread_carries_label(messages, LABEL)
+
+    def test_a_labelled_message_beside_a_draft_still_grants_it(self):
+        messages = [message("m900001", ["SENT", LABEL]), message("m900002", ["DRAFT", LABEL])]
+
+        assert thread_carries_label(messages, LABEL)
