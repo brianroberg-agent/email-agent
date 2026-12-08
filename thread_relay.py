@@ -172,6 +172,17 @@ def _carries_label(message: dict, label_id: str | None) -> bool:
 _SPAM_AND_TRASH = frozenset({"SPAM", "TRASH"})
 
 
+def _addresses(value: str) -> list[str]:
+    """The addresses of a To, Cc or Bcc header. The standard library's
+    parser recurses on nested comments and groups, and a sender can nest
+    them past the recursion limit in a couple of kilobytes; such a header is
+    returned as written, as one entry, instead of refusing the thread."""
+    try:
+        return parse_address_list(value)
+    except RecursionError:
+        return [value]
+
+
 def outside_spam_and_trash(messages: list[dict]) -> list[dict]:
     """The messages that are in neither Spam nor Trash. A message Gmail
     filed as spam is one the owner has probably not seen, and one in Trash
@@ -359,9 +370,9 @@ def relayed_message(message: dict, label_id: str | None) -> dict:
         "id": message["id"],
         "date": headers.get("date", ""),
         "from_addr": headers.get("from", ""),
-        "to": parse_address_list(headers.get("to", "")),
-        "cc": parse_address_list(headers.get("cc", "")),
-        "bcc": parse_address_list(headers.get("bcc", "")),
+        "to": _addresses(headers.get("to", "")),
+        "cc": _addresses(headers.get("cc", "")),
+        "bcc": _addresses(headers.get("bcc", "")),
         "subject": headers.get("subject", ""),
         "text": text,
         "text_source": source,

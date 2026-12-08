@@ -887,3 +887,25 @@ class TestALabelOnADraft:
 
         assert response.status_code == 200
         assert [m["id"] for m in response.json()["untrusted_content"]["messages"]] == ["m900001", "m900002"]
+
+
+class TestAnAddressHeaderThatCannotBeParsed:
+    """F1-4: a sender can write an address header (about 2 kB of nested
+    comments or groups) that the standard library's parser cannot finish.
+    That one header is returned as written; the thread is still readable."""
+
+    @pytest.mark.parametrize("header", ["Cc", "To"])
+    @pytest.mark.parametrize(
+        "value", ["(" * 1100 + ")" * 1100, "a:" * 1100], ids=["nested comments", "nested groups"]
+    )
+    def test_the_thread_is_returned_with_the_header_as_one_entry(self, value, header, relay_on, gmail, client):
+        thread = gmail_thread(["INBOX", LABEL], ["INBOX"])
+        headers = thread["messages"][1]["payload"]["headers"]
+        headers[:] = [h for h in headers if h["name"] != header] + [{"name": header, "value": value}]
+        proxy(gmail).get_thread.return_value = thread
+
+        response = client.get(URL)
+
+        assert response.status_code == 200
+        second = response.json()["untrusted_content"]["messages"][1]
+        assert second[header.lower()] == [value] and second["text"] == "CANARY-TEXT-TWO"
