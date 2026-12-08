@@ -290,15 +290,24 @@ _SERVING_LINE = re.compile(r"INFO:\s+Uvicorn running on ")
 _REFUSING_LINE = re.compile(r"email-agent: ERROR refusing to start\b")
 
 
+_COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def log_lines(logs: str) -> list[str]:
+    """The log's lines without colour codes (uvicorn colours its lines when
+    the container has a terminal)."""
+    return _COLOUR.sub("", logs).splitlines()
+
+
 def refusing_to_start(logs: str) -> bool:
-    return any(_REFUSING_LINE.match(line) for line in logs.splitlines())
+    return any(_REFUSING_LINE.match(line) for line in log_lines(logs))
 
 
 def startup_line(logs: str) -> str | None:
     """The newest line in which the service says, at start-up, whether the
     relay is on, when the server came up after it ("Uvicorn running on");
     None otherwise. Request lines also begin "relay:" and are not it."""
-    lines = logs.splitlines()
+    lines = log_lines(logs)
     starts = [i for i, line in enumerate(lines) if _STARTUP_LINE.match(line)]
     if not starts:
         return None

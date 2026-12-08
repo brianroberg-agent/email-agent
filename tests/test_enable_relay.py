@@ -1453,3 +1453,39 @@ class TestItRunsOnPython310:
         status, output, _ = run_script(stack, host, tmp_path)
 
         assert status == 0, output
+
+
+class TestAColouredLog:
+    """F3-5: with a terminal attached (tty: true) uvicorn colours its lines;
+    the verification reads them all the same."""
+
+    @staticmethod
+    def uvicorn_line(use_colors):
+        import logging
+
+        from uvicorn.logging import DefaultFormatter
+
+        record = logging.LogRecord(
+            "uvicorn.error", logging.INFO, "", 0,
+            "Uvicorn running on %s://%s:%d (Press CTRL+C to quit)", ("http", "0.0.0.0", 8081), None,
+        )
+        record.color_message = "Uvicorn running on \x1b[1m%s://%s:%d\x1b[0m (Press CTRL+C to quit)"
+        return DefaultFormatter("%(levelprefix)s %(message)s", use_colors=use_colors).format(record) + "\n"
+
+    @pytest.mark.parametrize("use_colors", [False, True])
+    def test_uvicorns_own_serving_line_is_recognised(self, use_colors):
+        line = self.uvicorn_line(use_colors)
+        assert ("\x1b[" in line) is use_colors
+
+        assert enable_relay.relay_is_on(ON_LINE + line, LABEL)
+
+    def test_a_coloured_line_of_the_services_own_is_read_too(self):
+        coloured = "\x1b[32m" + ON_LINE.rstrip("\n") + "\x1b[0m\n"
+
+        assert enable_relay.relay_is_on(coloured + SERVING, LABEL)
+        assert enable_relay.refusing_to_start("\x1b[31memail-agent: ERROR refusing to start\x1b[0m: no tokens\n")
+
+    def test_the_services_line_is_what_its_log_handler_writes(self):
+        import auth
+
+        assert ON_LINE.startswith(auth.StderrLogging.FORMAT.split("%(")[0])
