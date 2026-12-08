@@ -1707,3 +1707,23 @@ class TestDecisionsTheFakeCouldNotReachBefore:
 
         assert status == 3 and "a file changed since the plan was made" in "\n".join(printed)
         assert (stack / ".env").read_text() == ""
+
+
+class TestTheDryRunLeavesTheCheckoutAlone:
+    """Fable verifier: `git status` refreshes .git/index unless told not to."""
+
+    def test_every_git_command_is_run_without_optional_locks(self, stack, host, tmp_path):
+        seen = []
+
+        def run(argv, cwd=None, env=None):
+            if argv[0] == "git":
+                seen.append((env or {}).get("GIT_OPTIONAL_LOCKS"))
+            return host(argv, cwd=cwd, env=env)
+
+        enable_relay.main(
+            ["--stack-dir", str(stack), "--label-id", LABEL, "--expect-commit", COMMIT,
+             "--backup-dir", str(tmp_path / "backups"), "--dry-run"],
+            run=run, out=[].append, sleep=lambda s: None, environ={},
+        )
+
+        assert seen and set(seen) == {"0"}

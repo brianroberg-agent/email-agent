@@ -397,7 +397,7 @@ class Rollout:
         return self.run(["docker", "compose", *rest], cwd=self.stack, env={"COMPOSE_BAKE": "false", "COMPOSE_PROGRESS": "plain"})
 
     def git(self, *rest):
-        return self.run(["git", "-C", str(self.checkout), *rest], env={"GIT_TERMINAL_PROMPT": "0"})
+        return self.run(["git", "-C", str(self.checkout), *rest], env={"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"})
 
     def config(self) -> dict | None:
         status, output = self.compose("config", "--format", "json")
