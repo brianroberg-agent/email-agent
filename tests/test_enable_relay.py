@@ -1442,3 +1442,14 @@ class TestAStopBeforeAnyFileWasEdited:
         assert status == 3
         # the two edits (.env unchanged in content), then only the compose file is put back
         assert writes == [".env", "docker-compose.yml", "docker-compose.yml"]
+
+
+class TestItRunsOnPython310:
+    """F3-3: the script runs on the host's python3; `datetime.UTC` is 3.11."""
+
+    def test_the_apply_does_not_need_datetime_utc(self, stack, host, tmp_path, monkeypatch):
+        monkeypatch.delattr("datetime.UTC", raising=False)
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 0, output

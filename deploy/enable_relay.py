@@ -27,7 +27,6 @@ yes prints the same and is then re-raised.
 """
 
 import argparse
-import datetime
 import json
 import os
 import re
@@ -657,7 +656,7 @@ class Rollout:
         service, label = args.service, args.label_id
         edited = (self.new_env_text, self.new_compose_text) != (self.env_text, self.compose_text)
         if edited:
-            stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
+            stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
             backup = Path(args.backup_dir) / stamp
             backup.mkdir(parents=True, mode=0o700)
             backup.chmod(0o700)
