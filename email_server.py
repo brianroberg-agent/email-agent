@@ -1859,7 +1859,7 @@ async def delete_draft(draft_id: str):
 RELAY_UNAUTHORIZED_DETAIL = "This route needs a valid bearer token in every EMAIL_AGENT_AUTH mode"
 THREAD_NOT_LABELLED_ERROR = (
     "This thread does not carry the relay label, so none of it is returned. "
-    "Only the mailbox owner can apply that label, by hand in Gmail."
+    "The mailbox owner applies that label by hand in Gmail; it cannot be applied through this service."
 )
 
 

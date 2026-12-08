@@ -7,6 +7,7 @@ All data is synthetic. The proxy client is a fake; no test reads mail."""
 import ast
 import base64
 import inspect
+import json
 import logging
 import threading
 from unittest.mock import AsyncMock, call, patch
@@ -909,3 +910,80 @@ class TestAnAddressHeaderThatCannotBeParsed:
         assert response.status_code == 200
         second = response.json()["untrusted_content"]["messages"][1]
         assert second[header.lower()] == [value] and second["text"] == "CANARY-TEXT-TWO"
+
+
+UNLABELLED_REFUSAL = {
+    "success": False,
+    "thread_id": THREAD,
+    "relay_label_id": LABEL,
+    "untrusted_content": None,
+    "refusal": "thread_not_labelled",
+    "error": (
+        "This thread does not carry the relay label, so none of it is returned. "
+        "The mailbox owner applies that label by hand in Gmail; it cannot be applied through this service."
+    ),
+}
+
+
+class TestTheWholeRefusalIsAConstant:
+    """F2-2: comparing two refusals with each other, and looking for canary
+    strings, both pass when a refusal carries something from the thread in
+    another form (a date, a hash, a length, a header, a status). The refusal
+    for an unlabelled thread is compared, whole, with a value written here."""
+
+    @staticmethod
+    def another_thread():
+        """Shares nothing with gmail_thread() but the thread id."""
+        messages = []
+        for n in range(11, 18):
+            messages.append(
+                {
+                    "id": f"m9000{n}",
+                    "threadId": THREAD,
+                    "labelIds": ["UNREAD", "Label_900002"],
+                    "snippet": f"other snippet {n}",
+                    "payload": {
+                        "mimeType": "text/plain",
+                        "headers": [
+                            {"name": "From", "value": f"other{n}@example.org"},
+                            {"name": "To", "value": "someone.else@example.org"},
+                            {"name": "Subject", "value": f"Another subject {n}"},
+                            {"name": "Date", "value": f"Wed, {n} Nov 2026 18:30:00 +0000"},
+                        ],
+                        "body": {"data": b64("y" * (n * 4000))},
+                    },
+                }
+            )
+        return {"id": THREAD, "historyId": "900777", "messages": messages}
+
+    @pytest.mark.parametrize("which", ["two short messages", "seven long messages"])
+    def test_status_body_and_headers_are_exactly_these(self, which, relay_on, gmail, client):
+        proxy(gmail).get_thread.return_value = {
+            "two short messages": gmail_thread(["INBOX"], []),
+            "seven long messages": self.another_thread(),
+        }[which]
+
+        response = client.get(URL)
+
+        assert response.status_code == 403
+        assert response.json() == UNLABELLED_REFUSAL
+        assert response.content == json.dumps(UNLABELLED_REFUSAL, separators=(",", ":")).encode()
+        assert sorted(response.headers) == ["content-length", "content-type"]
+        assert response.headers["content-type"] == "application/json"
+
+    def test_no_other_exception_type_stands_in_for_malformed_thread(self):
+        """The 502 repeats a MalformedThread's text, which the fixed-string
+        test reads at every call written by name or as an attribute."""
+        named = [
+            node
+            for module in (thread_relay, email_server)
+            for node in ast.walk(ast.parse(inspect.getsource(module)))
+            if isinstance(node, ast.Call)
+            and getattr(node.func, "attr", getattr(node.func, "id", None)) == "MalformedThread"
+        ]
+
+        assert thread_relay.MalformedThread.__subclasses__() == []
+        assert len(named) >= 16
+        for node in named:
+            (argument,) = node.args
+            assert isinstance(argument, ast.Constant) and isinstance(argument.value, str)
