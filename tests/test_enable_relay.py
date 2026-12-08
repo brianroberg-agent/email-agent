@@ -1299,3 +1299,85 @@ class TestWhenTheOutputIsGone:
 
         assert apply(stack, tmp_path, host, out) == 3
         assert files(stack) == before
+
+
+class TestASecondSignalWhileStopping:
+    """F1-2/F3-2: once the script is stopping, a further SIGINT, SIGHUP or
+    SIGTERM does not interrupt the put-back."""
+
+    BOTH = (signal.SIGHUP, signal.SIGTERM)
+
+    def test_two_signals_arriving_together_still_put_the_files_back(self, stack, host, tmp_path):
+        before = files(stack)
+        real = host.__call__
+
+        def run(argv, cwd=None, env=None):
+            if "pull" in argv:
+                signal.pthread_sigmask(signal.SIG_BLOCK, self.BOTH)
+                for signum in self.BOTH:
+                    os.kill(os.getpid(), signum)
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, self.BOTH)
+            return real(argv, cwd=cwd, env=env)
+
+        printed = []
+        status = apply(stack, tmp_path, run, printed.append)
+
+        assert status == 3
+        assert files(stack) == before
+        assert "put back as they were" in "\n".join(printed)
+
+    @pytest.mark.parametrize("second", [signal.SIGINT, signal.SIGHUP, signal.SIGTERM])
+    def test_a_signal_during_the_put_back_does_not_cut_it_short(self, second, stack, host, tmp_path, monkeypatch):
+        before = files(stack)
+        host.pull_fails = True
+        real, writes = enable_relay.write_exact, []
+
+        def write(path, text):
+            writes.append(path)
+            if len(writes) == 3:  # the first write of the put-back
+                os.kill(os.getpid(), second)
+            real(path, text)
+
+        monkeypatch.setattr(enable_relay, "write_exact", write)
+        printed = []
+        status = apply(stack, tmp_path, host, printed.append)
+
+        assert status == 3
+        assert files(stack) == before
+        assert "put back as they were" in "\n".join(printed)
+
+    def test_a_signal_after_a_hangup_does_not_cut_the_put_back_short(self, stack, host, tmp_path, monkeypatch):
+        before = files(stack)
+        real_run, real_write, writes = host.__call__, enable_relay.write_exact, []
+
+        def run(argv, cwd=None, env=None):
+            if "pull" in argv:
+                os.kill(os.getpid(), signal.SIGHUP)
+            return real_run(argv, cwd=cwd, env=env)
+
+        def write(path, text):
+            writes.append(path)
+            if len(writes) == 3:
+                os.kill(os.getpid(), signal.SIGHUP)
+            real_write(path, text)
+
+        monkeypatch.setattr(enable_relay, "write_exact", write)
+
+        assert apply(stack, tmp_path, run, [].append) == 3
+        assert files(stack) == before
+
+    def test_ctrl_c_is_still_a_keyboard_interrupt_and_the_handlers_are_put_back(self, stack, host, tmp_path):
+        before = files(stack)
+        handlers = {signum: signal.getsignal(signum) for signum in (signal.SIGINT, *self.BOTH)}
+        real = host.__call__
+
+        def run(argv, cwd=None, env=None):
+            if "pull" in argv:
+                os.kill(os.getpid(), signal.SIGINT)
+            return real(argv, cwd=cwd, env=env)
+
+        with pytest.raises(KeyboardInterrupt):
+            apply(stack, tmp_path, run, [].append)
+
+        assert files(stack) == before
+        assert {signum: signal.getsignal(signum) for signum in handlers} == handlers

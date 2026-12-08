@@ -65,8 +65,27 @@ class Signalled(Exception):
     """SIGHUP or SIGTERM arrived after the yes."""
 
 
+_STOP_SIGNALS = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
+_stopping = False
+
+
 def _raise_signalled(signum, frame):
+    """The first of these signals is the interruption; while the script is
+    stopping, a further one (a hangup is often delivered twice, and a
+    session being torn down sends SIGTERM and SIGHUP together) returns
+    quietly, so it cannot cut the put-back short."""
+    global _stopping
+    if _stopping:
+        return
+    _stopping = True
+    if signum == signal.SIGINT:
+        raise KeyboardInterrupt
     raise Signalled(signal.Signals(signum).name)
+
+
+def _stop_listening() -> None:
+    global _stopping
+    _stopping = True
 
 
 def tolerant(out):
@@ -548,6 +567,7 @@ class Rollout:
         write_exact(self.compose_file, self.compose_text)
 
     def put_back(self, why: str) -> int:
+        _stop_listening()
         self.out(f"STOPPED: {why}")
         try:
             self.restore()
@@ -581,9 +601,11 @@ class Rollout:
             return 3
         self.rebuild_started = False
         # A dropped session or a kill ends Python without an exception, so
-        # for the length of the apply they are turned into one.
+        # for the length of the apply they are turned into one, once.
+        global _stopping
+        _stopping = False
         previous = {}
-        for signum in (signal.SIGHUP, signal.SIGTERM):
+        for signum in _STOP_SIGNALS:
             try:
                 previous[signum] = signal.signal(signum, _raise_signalled)
             except ValueError:  # not the main thread: the default stays
@@ -591,6 +613,7 @@ class Rollout:
         try:
             return self.apply_edits()
         except BaseException as error:
+            _stop_listening()
             # Nothing after the yes may leave the files edited without
             # saying so: an interrupt, a signal, a command that cannot be
             # run, an answer in a shape this script did not expect.
