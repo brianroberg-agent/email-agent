@@ -638,6 +638,8 @@ class Rollout:
         previous = {}
         for signum in _STOP_SIGNALS:
             try:
+                if signal.getsignal(signum) is signal.SIG_IGN:
+                    continue  # ignored on purpose (nohup): it stays ignored
                 previous[signum] = signal.signal(signum, _raise_signalled)
             except ValueError:  # not the main thread: the default stays
                 pass
@@ -651,6 +653,10 @@ class Rollout:
             what = f"{type(error).__name__} {error}".strip() if isinstance(error, Signalled) else type(error).__name__
             if self.rebuild_started:
                 out(f"STOPPED: interrupted ({what}) after the rebuild of '{service}' started. The edits are still in the files.")
+                out(
+                    "If the rebuild command was still running it was stopped with this script, so the "
+                    f"container may be stopped or half recreated: check 'docker compose ps {service}'."
+                )
                 for line in self.undo_lines():
                     out(line)
             else:

@@ -1506,3 +1506,47 @@ class TestThePlanNamesTheBackup:
 
         assert status == 0
         assert str(tmp_path / "backups") in output.split("Left to do by hand", 1)[1]
+
+
+class TestWhatTheSignalHandlingLeavesAlone:
+    """F1-7: a hangup the operator chose to ignore (nohup) stays ignored, and
+    a stop during the rebuild says the container's state is not known."""
+
+    def test_an_ignored_hangup_does_not_stop_the_run(self, stack, host, tmp_path):
+        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        real = host.__call__
+
+        def run(argv, cwd=None, env=None):
+            if "pull" in argv:
+                os.kill(os.getpid(), signal.SIGHUP)
+            return real(argv, cwd=cwd, env=env)
+
+        try:
+            status = apply(stack, tmp_path, run, [].append)
+            after = signal.getsignal(signal.SIGHUP)
+        finally:
+            signal.signal(signal.SIGHUP, previous)
+
+        assert status == 0
+        assert after is signal.SIG_IGN
+
+    def test_a_stop_during_the_rebuild_says_the_container_may_be_half_done(self, stack, host, tmp_path):
+        host.explode = ("--build", OSError("interrupted"))
+
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 3
+        after_stop = output.split("STOPPED", 1)[1]
+        assert "may be stopped or half recreated" in after_stop and "docker compose ps" in after_stop
+
+    @pytest.mark.parametrize("signum", [signal.SIGHUP, signal.SIGTERM])
+    def test_the_handlers_are_the_ones_from_before_the_run(self, signum, stack, host, tmp_path):
+        # F1-6(a): from a known handler, so an earlier test cannot hide a leak.
+        previous = signal.signal(signum, signal.SIG_DFL)
+        try:
+            assert apply(stack, tmp_path, host, [].append) == 0
+            after = signal.getsignal(signum)
+        finally:
+            signal.signal(signum, previous)
+
+        assert after is signal.SIG_DFL
