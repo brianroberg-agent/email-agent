@@ -1489,3 +1489,20 @@ class TestAColouredLog:
         import auth
 
         assert ON_LINE.startswith(auth.StderrLogging.FORMAT.split("%(")[0])
+
+
+class TestThePlanNamesTheBackup:
+    """F3-6: the copy of .env the apply keeps is part of what is approved."""
+
+    def test_the_dry_run_says_where_the_copies_go_and_that_they_hold_the_env_file(self, stack, host, tmp_path):
+        _, output, _ = run_script(stack, host, tmp_path, "--dry-run")
+
+        plan = output.split("PLAN", 1)[1]
+        assert str(tmp_path / "backups") in plan and ".env" in plan.split(str(tmp_path / "backups"), 1)[1].splitlines()[0]
+        assert not (tmp_path / "backups").exists()
+
+    def test_a_finished_run_lists_the_copies_as_left_to_do(self, stack, host, tmp_path):
+        status, output, _ = run_script(stack, host, tmp_path)
+
+        assert status == 0
+        assert str(tmp_path / "backups") in output.split("Left to do by hand", 1)[1]

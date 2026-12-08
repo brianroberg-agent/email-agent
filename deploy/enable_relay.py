@@ -540,6 +540,8 @@ class Rollout:
         if (self.new_env_text, self.new_compose_text) == (self.env_text, self.compose_text):
             out("  The setting is already in place in both files; no file is edited.")
         else:
+            out(f"  0. Copy both files to a new directory under {args.backup_dir} (a copy of .env, with")
+            out("     its keys; readable by this user only; the script does not remove it).")
             out(f"  1. Edit {self.env_file}:")
             for line in text_diff(self.env_text, self.new_env_text) or ["(no change)"]:
                 out(f"       {line}")
@@ -732,6 +734,8 @@ class Rollout:
                 out("DONE. Left to do by hand:")
                 out(f"  - commit the compose file edit in {self.stack} (.env stays uncommitted)")
                 out("  - have a caller read one labelled thread (200) and one unlabelled thread (403)")
+                if self.backup:
+                    out(f"  - remove {self.backup} when it is no longer wanted (it holds a copy of .env)")
                 out("")
                 for text in self.undo_lines():
                     out(text)
