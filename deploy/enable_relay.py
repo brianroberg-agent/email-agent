@@ -69,6 +69,19 @@ def _raise_signalled(signum, frame):
     raise Signalled(signal.Signals(signum).name)
 
 
+def tolerant(out):
+    """`out`, except that a terminal or pipe that has gone away is not an
+    error: after the yes, nothing may depend on a message being printed."""
+
+    def say(text):
+        try:
+            out(text)
+        except OSError:
+            pass
+
+    return say
+
+
 class Refused(Exception):
     """A file is not in a shape this script will edit."""
 
@@ -554,6 +567,7 @@ class Rollout:
         return 3
 
     def apply(self) -> int:
+        self.out = tolerant(self.out)
         out, service = self.out, self.args.service
         try:
             current = (

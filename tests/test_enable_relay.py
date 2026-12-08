@@ -1240,3 +1240,62 @@ class TestTheTerminalCheckAsItRunsInProduction:
 
         assert status == 1 and "terminal" in "\n".join(printed)
         assert files(stack) == before and host.changing_calls() == []
+
+
+def apply(stack, tmp_path, run, out):
+    """main() after a typed yes, with the given runner and output."""
+    return enable_relay.main(
+        ["--stack-dir", str(stack), "--label-id", LABEL, "--expect-commit", COMMIT,
+         "--backup-dir", str(tmp_path / "backups")],
+        run=run, ask=lambda prompt: "yes", out=out, sleep=lambda s: None, environ={},
+    )
+
+
+class TestWhenTheOutputIsGone:
+    """F1-1/F3-1: a dropped session takes the terminal with it, so every
+    message after the yes can fail. The put-back does not depend on them."""
+
+    @staticmethod
+    def dead_after_the_backup(printed):
+        def out(text):
+            if any(line.startswith("Backed up") for line in printed):
+                raise OSError(5, "Input/output error")
+            printed.append(text)
+
+        return out
+
+    def test_a_failed_check_still_puts_the_files_back(self, stack, host, tmp_path):
+        before = files(stack)
+        host.pull_fails = True
+
+        status = apply(stack, tmp_path, host, self.dead_after_the_backup([]))
+
+        assert status == 3
+        assert files(stack) == before
+
+    def test_a_hangup_still_puts_the_files_back(self, stack, host, tmp_path):
+        before = files(stack)
+        real = host.__call__
+
+        def run(argv, cwd=None, env=None):
+            if "pull" in argv:
+                os.kill(os.getpid(), signal.SIGHUP)
+            return real(argv, cwd=cwd, env=env)
+
+        status = apply(stack, tmp_path, run, self.dead_after_the_backup([]))
+
+        assert status == 3
+        assert files(stack) == before
+
+    def test_a_broken_pipe_is_tolerated_the_same_way(self, stack, host, tmp_path):
+        before = files(stack)
+        host.pull_fails = True
+        printed = []
+
+        def out(text):
+            if any(line.startswith("Backed up") for line in printed):
+                raise BrokenPipeError(32, "Broken pipe")
+            printed.append(text)
+
+        assert apply(stack, tmp_path, host, out) == 3
+        assert files(stack) == before
