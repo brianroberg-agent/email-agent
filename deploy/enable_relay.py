@@ -16,14 +16,17 @@ rebuilds that one service (`docker compose up -d --build --no-deps`), and
 waits for the service to log that the relay is on for that label.
 
 It refuses unless the proxy service's configuration lists the label id in
-its protected-label setting and the running proxy container matches that
-configuration. That shows the protection is configured, not that it works:
+its protected-label setting and Compose's dry run says the proxy container
+is Running as configured. That shows the protection is configured, not that it works:
 verify the proxy's refusal itself before running this.
 
-Standard library only. Exit status: 0 done (or a clean dry run), 1 not
-confirmed, 2 refused with nothing changed, 3 stopped after the yes (the
-output says what was changed or put back). An interrupt (Ctrl-C) after the
-yes prints the same and is then re-raised.
+Standard library only, Python 3.10 or later. Exit status: 0 done (or a
+clean dry run), 1 not confirmed, 2 refused with nothing changed, 3 stopped
+after the yes (the output says what was changed or put back). An interrupt
+(Ctrl-C) after the yes prints the same and is then re-raised. An error the
+script does not handle while it makes the plan (no `docker` on the PATH, a
+file it may not read) ends in a traceback, also with status 1 and nothing
+changed.
 """
 
 import argparse
@@ -374,8 +377,8 @@ def service_environment(config: dict, service: str) -> dict:
 
 
 def text_diff(old: str, new: str) -> list[str]:
-    """The lines `new` adds or changes, as '+ line'. Lines of the old text
-    are never printed: the .env holds secrets."""
+    """The lines `new` adds or changes, as '+ line'. It returns no line that
+    is in the old text: the .env holds secrets."""
     old_lines = old.split("\n")
     return [f"+ {line}" for line in new.split("\n") if line not in old_lines]
 

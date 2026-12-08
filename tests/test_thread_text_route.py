@@ -987,3 +987,17 @@ class TestTheWholeRefusalIsAConstant:
         for node in named:
             (argument,) = node.args
             assert isinstance(argument, ast.Constant) and isinstance(argument.value, str)
+
+
+class TestATrashedMessageCannotBreakTheThread:
+    """README: moving a message that makes a thread unreadable to Trash makes
+    the rest readable again."""
+
+    def test_a_malformed_message_in_trash_is_left_out_before_anything_reads_it(self, relay_on, gmail, client):
+        thread = gmail_thread(["INBOX", LABEL], ["INBOX"])
+        thread["messages"].append({"id": "m900003", "threadId": THREAD, "labelIds": ["TRASH"]})
+        proxy(gmail).get_thread.return_value = thread
+        assert client.get(URL).status_code == 200
+
+        thread["messages"][2]["labelIds"] = ["INBOX"]
+        assert client.get(URL).json()["refusal"] == "malformed_thread"

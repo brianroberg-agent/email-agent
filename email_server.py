@@ -2,8 +2,8 @@
 
 This server provides structured endpoints for email operations.
 The calling agent (Claude) handles all orchestration decisions.
-By default email bodies stay on this local server and only metadata and
-LLM-generated summaries are returned (GET /drafts/{draft_id} also returns
+By default email bodies stay on this local server: callers get metadata,
+snippets and what the local model says (GET /drafts/{draft_id} also returns
 a draft's own body). The route made to return received mail as written is the
 label-gated relay, GET /threads/{thread_id}/text (see thread_relay.py).
 

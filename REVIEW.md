@@ -4,7 +4,7 @@ What a reviewer needs to know before reading a diff here. Read it with `CLAUDE.m
 
 ## What this is
 
-A FastAPI service in front of one person's Gmail, reached by an LLM agent. Its purpose is to keep the text of received mail on this machine: callers get metadata, snippets and a local model's output. It reaches Gmail only through the api-proxy, which blocks sending and gates trash behind a human prompt.
+A FastAPI service in front of one person's Gmail, reached by an LLM agent. Its purpose is to keep the text of received mail on this machine: callers get metadata, snippets and a local model's output. The service's Gmail calls go through `proxy_client.py` to the api-proxy, which blocks sending and gates trash behind a human prompt.
 
 ## What a change here can break
 
