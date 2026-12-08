@@ -34,8 +34,10 @@ MAX_PART_DEPTH = 50
 # An HTML body longer than this is not parsed. html.parser takes time
 # quadratic in the input on crafted markup before CPython 3.12.12 / 3.13.6
 # (gh-135462), and the markup is the sender's to choose. On such an
-# interpreter crafted markup of this length takes a few seconds; it runs in
-# a worker thread, once per HTML-only message.
+# interpreter crafted markup of this length was measured at 3 to 30 seconds
+# depending on the pattern ('<a' about 3 s, '<a/' and '<a' with a line
+# break 23 to 30 s); it runs in a worker thread, once per HTML-only message.
+# On 3.12.12 or later it takes milliseconds.
 MAX_HTML_CHARS = 50_000
 
 UNTRUSTED_NOTICE = (

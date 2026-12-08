@@ -397,9 +397,11 @@ class TestAnOversizedHtmlBody:
     """r1-1: the standard library's HTML parser is slow on crafted markup on
     some Python versions, so an HTML body over the limit is not parsed."""
 
-    def test_the_limit_bounds_the_worst_case_to_a_few_seconds(self):
-        """r2n-5: measured on an affected interpreter, crafted markup costs
-        about 2.7 s at 50,000 characters and about 65 s at 250,000."""
+    def test_the_limit_is_no_higher_than_the_one_that_was_measured(self):
+        """r2n-5, corrected by F1-3: on an affected interpreter crafted
+        markup of 50,000 characters was measured at about 3 s for '<a' and
+        23 to 30 s for '<a/' or '<a' with a line break (at 250,000, '<a'
+        alone took about 65 s). This pins the constant; it measures nothing."""
         assert thread_relay.MAX_HTML_CHARS <= 50_000
 
     def test_html_over_the_limit_is_not_parsed_and_says_so(self, monkeypatch):
